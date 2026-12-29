@@ -118,9 +118,12 @@ void MatchingEngine::run_loop() noexcept {
 }
 
 void MatchingEngine::process_message(const MarketDataMsg& msg) noexcept {
-    if (msg.symbol >= kMaxSymbols) return;
-    OrderBook* book = books_[msg.symbol].get();
-    if (!book) return;
+    OrderBook* book = (msg.symbol < kMaxSymbols) ? books_[msg.symbol].get() : nullptr;
+    if (!book) {
+        if (msg.msg_type != MarketDataMsg::Type::Heartbeat)
+            on_reject(msg, msg.order_id, RejectReason::UnknownSymbol, msg.qty);
+        return;
+    }
 
     switch (msg.msg_type) {
         case MarketDataMsg::Type::NewOrder: {
@@ -133,15 +136,18 @@ void MatchingEngine::process_message(const MarketDataMsg& msg) noexcept {
             o.side          = msg.side;
             o.type          = msg.order_type;
             o.status        = OrderStatus::New;
-            book->add_order(o);
+            if (!book->add_order(o))
+                on_reject(msg, o.id, book->last_reject_reason(), book->last_reject_leaves());
             break;
         }
         case MarketDataMsg::Type::CancelOrder:
-            book->cancel_order(msg.order_id);
+            if (!book->cancel_order(msg.order_id))
+                on_reject(msg, msg.order_id, RejectReason::UnknownOrder, 0);
             break;
 
         case MarketDataMsg::Type::ModifyOrder:
-            book->modify_order(msg.order_id, msg.qty);
+            if (!book->modify_order(msg.order_id, msg.qty))
+                on_reject(msg, msg.order_id, RejectReason::UnknownOrder, 0);
             break;
 
         case MarketDataMsg::Type::Heartbeat:
@@ -152,6 +158,25 @@ void MatchingEngine::process_message(const MarketDataMsg& msg) noexcept {
 
 void MatchingEngine::on_execution(const ExecutionReport& rpt) noexcept {
     stat_matches_.fetch_add(1, std::memory_order_relaxed);
+    publish(rpt);
+}
+
+void MatchingEngine::on_reject(const MarketDataMsg& msg, OrderId id, RejectReason why,
+                               Qty leaves) noexcept {
+    stat_rejects_.fetch_add(1, std::memory_order_relaxed);
+    if (!report_rejects_) return;
+    ExecutionReport rpt{};
+    rpt.order_id      = id;
+    rpt.exec_price    = msg.price;   // the price asked for; nothing traded at it
+    rpt.leaves_qty    = leaves;
+    rpt.symbol        = msg.symbol;
+    rpt.side          = msg.side;
+    rpt.exec_type     = ExecType::Rejected;
+    rpt.reject_reason = why;
+    publish(rpt);
+}
+
+void MatchingEngine::publish(const ExecutionReport& rpt) noexcept {
     if (outbound_.try_push(rpt)) [[likely]] return;
 
     if (!wait_when_outbound_full_) {

@@ -127,6 +127,16 @@ public:
     // Call before start().
     void set_wait_when_outbound_full(bool wait) noexcept { wait_when_outbound_full_ = wait; }
 
+    // Also send a report (ExecType::Rejected, with a RejectReason) for every
+    // request the engine refuses. Off by default because a consumer that
+    // counts every report as a fill would be wrong. Call before start().
+    void set_report_rejects(bool on) noexcept { report_rejects_ = on; }
+
+    // Requests refused, whether or not they are reported.
+    [[nodiscard]] uint64_t rejects_generated() const noexcept {
+        return stat_rejects_.load(std::memory_order_relaxed);
+    }
+
     // Execution reports lost because the outbound queue was full.
     [[nodiscard]] uint64_t reports_dropped() const noexcept {
         return stat_reports_dropped_.load(std::memory_order_relaxed);
@@ -164,6 +174,8 @@ private:
     }
     void process_message(const MarketDataMsg& msg) noexcept;
     void on_execution(const ExecutionReport& rpt) noexcept;
+    void on_reject(const MarketDataMsg& msg, OrderId id, RejectReason why, Qty leaves) noexcept;
+    void publish(const ExecutionReport& rpt) noexcept;
 
     InboundQueue  inbound_;
     OutboundQueue outbound_;
@@ -176,8 +188,10 @@ private:
     std::atomic<uint64_t> stat_messages_{0};
     std::atomic<uint64_t> stat_matches_{0};
     std::atomic<uint64_t> stat_reports_dropped_{0};
+    std::atomic<uint64_t> stat_rejects_{0};
 
     InboundSource source_{};                // set before start(), then read-only
+    bool report_rejects_          = false;  // set before start(), then read-only
     bool wait_when_outbound_full_ = false;  // set before start(), then read-only
 
     bool pinned_          = false;
