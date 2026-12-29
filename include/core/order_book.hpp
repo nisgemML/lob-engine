@@ -32,9 +32,21 @@ public:
     bool cancel_order(OrderId order_id) noexcept;
     bool modify_order(OrderId order_id, Qty new_qty) noexcept;
 
+    // After add_order() returns false: why, and how much was left unfilled.
+    // A limit order can trade first and then find no room for the remainder,
+    // so the unfilled quantity may be less than the original.
+    [[nodiscard]] RejectReason last_reject_reason() const noexcept { return reject_reason_; }
+    [[nodiscard]] Qty          last_reject_leaves() const noexcept { return reject_leaves_; }
+
     [[nodiscard]] BestQuote best_quote() const noexcept;
     [[nodiscard]] std::size_t bid_depth(std::span<PriceLevel> out) const noexcept;
     [[nodiscard]] std::size_t ask_depth(std::span<PriceLevel> out) const noexcept;
+
+    // The order that would trade next on this side: first in time at the best
+    // price. id is ORDER_ID_INVALID if the side is empty. For checking price-
+    // time priority against an external record, not for the hot path.
+    struct FrontOrder { OrderId id; Price price; Qty qty; };
+    [[nodiscard]] FrontOrder front_order(engine::Side side) const noexcept;
 
     [[nodiscard]] SymbolId  symbol()          const noexcept { return symbol_; }
     [[nodiscard]] uint64_t  total_orders()    const noexcept { return stat_orders_; }
@@ -123,6 +135,15 @@ public:
     };
 
 private:
+    bool reject(RejectReason why, const Order& o) noexcept {
+        ++stat_rejected_;
+        reject_reason_ = why;
+        reject_leaves_ = o.qty_remaining;
+        return false;
+    }
+    RejectReason reject_reason_ = RejectReason::None;
+    Qty          reject_leaves_ = 0;
+
     bool try_match(Order& incoming) noexcept;   // returns true if it stopped on an STP wall
     [[nodiscard]] Qty available_liquidity(const Order& incoming) const noexcept;
     void remove_order_from_level(uint8_t side_idx, uint32_t level_idx,

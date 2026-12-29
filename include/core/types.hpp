@@ -35,6 +35,28 @@ enum class OrderStatus : uint8_t {
 };
 enum class ExecType : uint8_t { New, Fill, PartialFill, Cancelled, Rejected };
 
+// Why a request was refused. Only meaningful when exec_type == Rejected.
+enum class RejectReason : uint8_t {
+    None = 0,
+    DuplicateOrderId,       // an order with this id is still live
+    InsufficientLiquidity,  // FOK that could not be filled completely
+    BookFull,               // no free order slot or price level
+    UnknownOrder,           // cancel/modify for an id that is not live (often: already filled)
+    UnknownSymbol,          // symbol never registered
+};
+
+[[nodiscard]] constexpr const char* to_string(RejectReason r) noexcept {
+    switch (r) {
+        case RejectReason::None:                  return "none";
+        case RejectReason::DuplicateOrderId:      return "duplicate order id";
+        case RejectReason::InsufficientLiquidity: return "insufficient liquidity";
+        case RejectReason::BookFull:              return "book full";
+        case RejectReason::UnknownOrder:          return "unknown order";
+        case RejectReason::UnknownSymbol:         return "unknown symbol";
+    }
+    return "?";
+}
+
 // ── Core order struct ─────────────────────────────────────────────────────────
 // Kept small to stay L1-cache-friendly.
 // Fields occupy 34 bytes; alignas(64) pads to exactly one cache line (64 bytes).
@@ -75,7 +97,8 @@ struct ExecutionReport {
     SymbolId symbol;
     Side     side;
     ExecType exec_type;
-    uint8_t  _pad[5];
+    RejectReason reject_reason;
+    uint8_t  _pad[4];
 };
 
 // ── Market data message ───────────────────────────────────────────────────────

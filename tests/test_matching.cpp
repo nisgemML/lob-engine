@@ -239,6 +239,96 @@ static void test_wait_when_outbound_full_loses_nothing() {
     CHECK(received == kMatches,       "Every report received");
 }
 
+static MarketDataMsg cancel_msg(OrderId id) {
+    MarketDataMsg m{};
+    m.msg_type = MarketDataMsg::Type::CancelOrder;
+    m.order_id = id;
+    return m;
+}
+
+// Every refusal must come back to the sender, with the right reason.
+static void test_rejects_are_reported() {
+    using T = MarketDataMsg::Type;
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.set_report_rejects(true);
+    eng.start(-1);
+    auto send = [&](const MarketDataMsg& m) {
+        while (!eng.submit(m)) std::this_thread::yield();
+    };
+    auto expect = [&](OrderId id, RejectReason why, Qty leaves, const char* what) {
+        ExecutionReport r{};
+        CHECK(wait_for_report(eng, r), what);
+        CHECK(r.exec_type == ExecType::Rejected && r.reject_reason == why, what);
+        CHECK(r.order_id == id && r.exec_qty == 0 && r.leaves_qty == leaves, what);
+    };
+
+    send(make_msg(T::NewOrder, 1, 0, Side::Sell, to_price(100.0), 50));
+    send(make_msg(T::NewOrder, 1, 0, Side::Sell, to_price(101.0), 5));
+    expect(1, RejectReason::DuplicateOrderId, 5, "duplicate live id");
+
+    send(make_msg(T::NewOrder, 2, 0, Side::Buy, to_price(100.0), 80, OrderType::FOK));
+    expect(2, RejectReason::InsufficientLiquidity, 80, "FOK for 80 against 50");
+
+    send(cancel_msg(999));
+    expect(999, RejectReason::UnknownOrder, 0, "cancel of an unknown id");
+
+    send(make_msg(T::ModifyOrder, 998, 0, Side::Buy, 0, 10));
+    expect(998, RejectReason::UnknownOrder, 0, "modify of an unknown id");
+
+    send(make_msg(T::NewOrder, 3, 7, Side::Buy, to_price(100.0), 10));
+    expect(3, RejectReason::UnknownSymbol, 10, "unregistered symbol");
+
+    // Cancelling an order that has already filled is the everyday case.
+    send(make_msg(T::NewOrder, 4, 0, Side::Buy, to_price(100.0), 50));
+    ExecutionReport fill{};
+    CHECK(wait_for_report(eng, fill) && fill.exec_type == ExecType::Fill &&
+          fill.reject_reason == RejectReason::None, "fills carry no reject reason");
+    send(cancel_msg(1));
+    expect(1, RejectReason::UnknownOrder, 0, "cancel after the order filled");
+
+    CHECK(eng.rejects_generated() == 6 && eng.matches_generated() == 1,
+          "rejects and matches are counted separately");
+    eng.stop();
+}
+
+// A limit order can trade first and only then find the book full. The sender
+// must see the fill, and then a reject for exactly the unfilled remainder.
+static void test_partial_fill_then_book_full() {
+    using T = MarketDataMsg::Type;
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.set_report_rejects(true);
+    eng.start(-1);
+    auto send = [&](const MarketDataMsg& m) {
+        while (!eng.submit(m)) std::this_thread::yield();
+    };
+    OrderId id = 1;
+    for (std::size_t i = 0; i < OrderBook::kMaxLevels; ++i)   // fill every bid level
+        send(make_msg(T::NewOrder, id++, 0, Side::Buy, to_price(50.0) + Price(i), 1));
+    send(make_msg(T::NewOrder, id++, 0, Side::Sell, to_price(90.0), 30));
+    send(make_msg(T::NewOrder, id,   0, Side::Buy,  to_price(95.0), 100));
+
+    ExecutionReport r{};
+    CHECK(wait_for_report(eng, r) && r.order_id == id && r.exec_qty == 30, "trades 30 first");
+    CHECK(wait_for_report(eng, r) && r.order_id == id && r.exec_type == ExecType::Rejected &&
+          r.reject_reason == RejectReason::BookFull && r.leaves_qty == 70,
+          "then a reject for the remaining 70");
+    eng.stop();
+}
+
+// Existing consumers count reports as fills, so the default must not change.
+static void test_rejects_are_silent_by_default() {
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.start(-1);
+    while (!eng.submit(cancel_msg(999))) std::this_thread::yield();
+    eng.stop();
+    ExecutionReport r{};
+    CHECK(!eng.poll_report(r), "no report unless asked for");
+    CHECK(eng.rejects_generated() == 1, "but it is still counted");
+}
+
 int main() {
     printf("=== Matching Engine Integration Tests ===\n\n");
 
@@ -249,6 +339,9 @@ int main() {
     test_throughput_smoke();
     test_full_outbound_queue_counts_drops();
     test_wait_when_outbound_full_loses_nothing();
+    test_rejects_are_reported();
+    test_partial_fill_then_book_full();
+    test_rejects_are_silent_by_default();
 
     printf("\nResults: %d passed, %d failed\n", passed, failed);
     return failed > 0 ? 1 : 0;

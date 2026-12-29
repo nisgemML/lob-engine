@@ -6,13 +6,17 @@
 // at_best  : the same add + cancel at the EXISTING best bid. No level is
 //            created. This is the control: it should stay flat with depth.
 //
-// Usage: bench_best_level [runs]   (default 9; prints median [min-max])
+// Usage: bench_best_level [runs] [levels] [new_best|at_best]
+//   default: 9 runs at every depth, both cases; prints median [min-max].
+//   With a depth and a case it runs only that, 50x longer, so hardware counters
+//   measured around the process describe one thing (scripts/hw_bench.sh).
 #include "core/order_book.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -51,6 +55,21 @@ int main(int argc, char** argv) {
     const int runs = argc > 1 ? std::max(1, std::atoi(argv[1])) : 9;
     constexpr int   kOps  = 20'000;
     constexpr Price kBest = 100'000;
+
+    if (argc > 3) {
+        const int  levels = std::atoi(argv[2]);
+        const bool fresh  = std::strcmp(argv[3], "new_best") == 0;
+        auto on_fill = [](const ExecutionReport&) {};
+        auto book = std::make_unique<OrderBook>(0, on_fill);
+        uint64_t id = 1;
+        for (int i = 0; i < levels; ++i)
+            if (!book->add_order(bid(id++, kBest - i))) { std::fprintf(stderr, "setup failed\n"); return 1; }
+        std::vector<double> v;
+        for (int r = 0; r < runs; ++r) v.push_back(add_cancel_ns(*book, id, fresh ? kBest + 1 : kBest, kOps * 50));
+        std::sort(v.begin(), v.end());
+        std::printf("pairs=%lld ns=%.1f\n", (long long)runs * kOps * 50, v[v.size() / 2]);
+        return 0;
+    }
 
     std::printf("ns per add+cancel pair, median [min - max] of %d runs\n", runs);
     std::printf("%7s  %29s  %29s\n", "levels", "new_best", "at_best (control)");

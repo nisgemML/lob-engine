@@ -351,6 +351,20 @@ static void test_self_trade_prevention() {
 
 // ── Property-based test: random order stream ──────────────────────────────────
 
+static void test_front_order() {
+    std::vector<FillRecord> fills;
+    BookFixture fx(fills);
+    OrderBook& book = fx.book;
+    CHECK(book.front_order(Side::Buy).id == ORDER_ID_INVALID, "Empty side has no front order");
+    book.add_order(make_order(1, Side::Sell, to_price(101.0), 10));
+    book.add_order(make_order(2, Side::Sell, to_price(100.0), 20));
+    book.add_order(make_order(3, Side::Sell, to_price(100.0), 30));
+    auto f = book.front_order(Side::Sell);
+    CHECK(f.id == 2 && f.price == to_price(100.0) && f.qty == 20, "Best price, first in time");
+    book.cancel_order(2);
+    CHECK(book.front_order(Side::Sell).id == 3, "Next in time after a cancel");
+}
+
 static void test_invariants_random() {
     std::vector<FillRecord> fills;
     BookFixture fx(fills);
@@ -407,6 +421,7 @@ int main() {
     test_ioc_remainder_expires();
     test_fok_atomicity();
     test_self_trade_prevention();
+    test_front_order();
     test_invariants_random();
     test_duplicate_order_id_rejected();
 

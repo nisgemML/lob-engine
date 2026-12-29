@@ -19,7 +19,7 @@ prefaults itself; `bench_depth` counts 0 faults while matching).
 - **Deep books (bug #16):** the order index's hash collapsed under
   sequential order ids. One cancel took 3.5 ms with 8,000 live orders. Now
   cancel is ~55 ns, flat to 60,000 live orders, and a structural test pins it.
-- **21 issues found and documented below,** each with how it was caught.
+- **22 issues found and documented below,** each with how it was caught.
 - **Execution algorithms:** TWAP, VWAP and POV parent-order execution on top
   of the book: passive pegging at the near touch, IOC catch-up when behind
   schedule, a hard limit price, and arrival-price / interval-VWAP TCA. Every
@@ -276,6 +276,12 @@ all now fixed and regression-tested:**
     makes the engine wait instead. Waiting is opt-in because it needs a
     separate reader thread: submitting and polling on one thread could
     deadlock.
+22. **Refused orders vanished without a word.** The engine ignored
+    `add_order`'s result, so a sender could not tell a refused order from a
+    resting one. `set_report_rejects(true)` now sends a report with a reason:
+    duplicate id, insufficient liquidity (FOK), book full, unknown order or
+    unknown symbol. An order that partly traded before the book was full gets
+    its fills first, then a reject for the unfilled quantity.
 
 ---
 

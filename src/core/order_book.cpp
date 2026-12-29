@@ -222,20 +222,16 @@ OrderBook::OrderBook(SymbolId symbol, MatchCallback on_match)
 bool OrderBook::add_order(const Order& order) noexcept {
     ++stat_orders_;
     Order o = order;
-      // Reject an ID that is already live, before it can match.
+    // Reject an ID that is already live, before it can match.
     uint32_t slot_found; uint8_t side_found;
-    if (index_.lookup(o.id, slot_found, side_found)) {
-        ++stat_rejected_;
-        return false;
-    }
+    if (index_.lookup(o.id, slot_found, side_found))
+        return reject(RejectReason::DuplicateOrderId, o);
 
     if (o.type == OrderType::Market || o.type == OrderType::IOC || o.type == OrderType::FOK) {
         // FOK is all-or-none and atomic: check liquidity BEFORE executing so a
         // rejected FOK never leaves partial fills behind.
-        if (o.type == OrderType::FOK && available_liquidity(o) < o.qty_remaining) {
-            ++stat_rejected_;
-            return false;
-        }
+        if (o.type == OrderType::FOK && available_liquidity(o) < o.qty_remaining)
+            return reject(RejectReason::InsufficientLiquidity, o);
         try_match(o);
         // Market, IOC, and (now fully filled) FOK never rest. Any remainder
         // is expired, not booked.
@@ -268,7 +264,7 @@ bool OrderBook::add_order(const Order& order) noexcept {
     bool created_level = false;
     if (lvl_idx < 0) {
         lvl_idx = side.insert_level(o.price, is_bid);
-        if (lvl_idx < 0) { ++stat_rejected_; return false; }
+        if (lvl_idx < 0) return reject(RejectReason::BookFull, o);
         created_level = true;
     }
 
@@ -281,8 +277,7 @@ bool OrderBook::add_order(const Order& order) noexcept {
         // when we created it: an existing level with other resting
         // orders must never be touched by this failure path.
         if (created_level) side.remove_level(static_cast<uint32_t>(lvl_idx));
-        ++stat_rejected_;
-        return false;
+        return reject(RejectReason::BookFull, o);
     }
 
     slots_.ids[slot]        = o.id;
@@ -515,6 +510,13 @@ void OrderBook::remove_order_from_level(uint8_t side_idx, uint32_t level_idx,
 
     if (side.order_counts[level_idx] == 0)
         side.remove_level(level_idx);
+}
+
+OrderBook::FrontOrder OrderBook::front_order(engine::Side side) const noexcept {
+    const Side& s = (side == engine::Side::Buy) ? bids_ : asks_;
+    if (s.count == 0) return {ORDER_ID_INVALID, PRICE_INVALID, 0};
+    const uint32_t slot = s.head_idxs[s.count - 1];
+    return {slots_.ids[slot], slots_.prices[slot], slots_.qtys[slot]};
 }
 
 BestQuote OrderBook::best_quote() const noexcept {

@@ -17,6 +17,7 @@
 #include "core/types.hpp"
 #include "core/spsc_queue.hpp"
 #include "core/order_book.hpp"
+#include "util/function_ref.hpp"
 #include <array>
 #include <atomic>
 #include <thread>
@@ -76,6 +77,7 @@ public:
 
     // Enqueue an inbound message (called from producer thread).
     [[nodiscard]] bool submit(const MarketDataMsg& msg) noexcept {
+        if (source_) [[unlikely]] return false;   // nobody reads inbound_
         return inbound_.try_push(msg);
     }
 
@@ -107,6 +109,15 @@ public:
         return stat_matches_.load(std::memory_order_relaxed);
     }
 
+    // Read messages from `source` instead of the built-in single-producer
+    // queue. This is how several threads feed one engine: `source` merges
+    // them. It is called only on the engine thread, and each call also means
+    // the previous message has been fully processed. The callable must
+    // outlive the engine thread. Call before start(); submit() then always
+    // returns false.
+    using InboundSource = util::function_ref<bool(MarketDataMsg&)>;
+    void set_inbound_source(InboundSource source) noexcept { source_ = source; }
+
     // What to do when the outbound queue is full. Default (false): drop the
     // report and count it in reports_dropped(). True: wait for space, so no
     // report is lost and a slow reader slows matching down instead.
@@ -115,6 +126,16 @@ public:
     // stop() has returned. Otherwise the engine thread waits forever.
     // Call before start().
     void set_wait_when_outbound_full(bool wait) noexcept { wait_when_outbound_full_ = wait; }
+
+    // Also send a report (ExecType::Rejected, with a RejectReason) for every
+    // request the engine refuses. Off by default because a consumer that
+    // counts every report as a fill would be wrong. Call before start().
+    void set_report_rejects(bool on) noexcept { report_rejects_ = on; }
+
+    // Requests refused, whether or not they are reported.
+    [[nodiscard]] uint64_t rejects_generated() const noexcept {
+        return stat_rejects_.load(std::memory_order_relaxed);
+    }
 
     // Execution reports lost because the outbound queue was full.
     [[nodiscard]] uint64_t reports_dropped() const noexcept {
@@ -148,8 +169,13 @@ public:
 
 private:
     void run_loop() noexcept;
+    [[nodiscard]] bool next_message(MarketDataMsg& msg) noexcept {
+        return source_ ? source_(msg) : inbound_.try_pop(msg);
+    }
     void process_message(const MarketDataMsg& msg) noexcept;
     void on_execution(const ExecutionReport& rpt) noexcept;
+    void on_reject(const MarketDataMsg& msg, OrderId id, RejectReason why, Qty leaves) noexcept;
+    void publish(const ExecutionReport& rpt) noexcept;
 
     InboundQueue  inbound_;
     OutboundQueue outbound_;
@@ -162,7 +188,10 @@ private:
     std::atomic<uint64_t> stat_messages_{0};
     std::atomic<uint64_t> stat_matches_{0};
     std::atomic<uint64_t> stat_reports_dropped_{0};
+    std::atomic<uint64_t> stat_rejects_{0};
 
+    InboundSource source_{};                // set before start(), then read-only
+    bool report_rejects_          = false;  // set before start(), then read-only
     bool wait_when_outbound_full_ = false;  // set before start(), then read-only
 
     bool pinned_          = false;

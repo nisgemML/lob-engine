@@ -290,6 +290,11 @@ five runs' medians:
 48.0 to 44.2 ns, cancel 36.2 to 36.5 ns. Creating or removing a level at the
 *worst* price got slower; that case has not been measured on this machine.
 
+The old book's cost jumps past about 2,000 levels instead of growing steadily.
+Each level takes 24 bytes across the five arrays, so 2,048 levels fill a 48 KB
+L1 data cache. That is the likely reason, not yet confirmed with cache-miss
+counters; `scripts/hw_bench.sh` measures it on an isolated core.
+
 ---
 
 ## Linux tuning for production

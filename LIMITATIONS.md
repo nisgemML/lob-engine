@@ -140,7 +140,9 @@ Scope is deliberate. Listed here so nobody has to discover it.
   impact), no hidden/iceberg orders, no anti-gaming randomisation of child
   size or timing, no venue routing, and POV never rests. The VWAP volume
   profile is supplied by the caller, not estimated from history.
-- **Rejected orders are not reported to the sender.** `OrderBook::add_order`
-  returns false for a duplicate live id, an unfillable FOK or a full book, but
-  `MatchingEngine` ignores that result, so nothing appears on the outbound
-  queue. An order id can also be reused once its order is filled or cancelled.
+- **Reject reports are opt-in** (`MatchingEngine::set_report_rejects(true)`),
+  because existing consumers count every report as a fill. There are still no
+  acknowledgements: a new order, cancel or modify that succeeds sends nothing,
+  and neither does the cancelled remainder of an IOC, market or self-trade-
+  prevented order. An order id can be reused once its order is filled or
+  cancelled.
