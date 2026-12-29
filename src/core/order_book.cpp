@@ -17,7 +17,7 @@ int32_t OrderBook::Side::find_level(Price p, bool /*descending*/) const noexcept
     return find_level_avx2(prices.data(), count, p);
 #else
     // Scalar fallback for non-AVX2 targets
-    for (uint32_t i = 0; i < count; ++i)
+    for (uint32_t i = count; i-- > 0; )
         if (prices[i] == p) return static_cast<int32_t>(i);
     return -1;
 #endif
@@ -31,16 +31,19 @@ int32_t find_level_avx2(
     Price target) noexcept
 {
     const __m256i vtarget = _mm256_set1_epi64x(static_cast<long long>(target));
-    uint32_t i = 0;
-    // VPCMPEQQ ymm: 4 x int64_t per cycle, 1-cycle latency (Zen3/Ice Lake)
-    for (; i + 4 <= count; i += 4) {
-        __m256i chunk = _mm256_loadu_si256(
-            reinterpret_cast<const __m256i*>(prices + i));
-        __m256i eq  = _mm256_cmpeq_epi64(chunk, vtarget);
-        int     msk = _mm256_movemask_epi8(eq);
-        if (msk) return static_cast<int32_t>(i + __builtin_ctz(msk) / 8);
+    // Scan from the back: the best price is stored last and most activity is
+    // near it. Prices are unique, so scan direction cannot change the result.
+    uint32_t i = count;
+    for (; i >= 4; i -= 4) {
+        const __m256i chunk = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(prices + i - 4));
+        const __m256i eq  = _mm256_cmpeq_epi64(chunk, vtarget);
+        const int     msk = _mm256_movemask_epi8(eq);
+        // Each lane sets 8 mask bits; leading zeros / 8 counts lanes from the top.
+        if (msk) return static_cast<int32_t>(
+            i - 1 - static_cast<uint32_t>(__builtin_clz(static_cast<unsigned>(msk))) / 8);
     }
-    for (; i < count; ++i)
+    while (i-- > 0)
         if (prices[i] == target) return static_cast<int32_t>(i);
     return -1;
 }
@@ -49,11 +52,13 @@ int32_t find_level_avx2(
 int32_t OrderBook::Side::insert_level(Price p, bool descending) noexcept {
     if (count >= kMaxLevels) return -1;
 
-    uint32_t pos = 0;
+    // Levels are sorted worst -> best, so the best price is at count - 1.
+    // Search from the back: a new best price is appended with no memmove.
+    uint32_t pos = count;
     if (descending) {
-        while (pos < count && prices[pos] > p) ++pos;
+        while (pos > 0 && prices[pos - 1] > p) --pos;
     } else {
-        while (pos < count && prices[pos] < p) ++pos;
+        while (pos > 0 && prices[pos - 1] < p) --pos;
     }
 
     if (pos < count) {
@@ -248,7 +253,12 @@ bool OrderBook::add_order(const Order& order) noexcept {
     bool is_bid = o.is_buy();
     Side& side  = is_bid ? bids_ : asks_;
 
-    int32_t lvl_idx = side.find_level(o.price, is_bid);
+    // A price better than the current best cannot already have a level, so skip
+    // the search, which would otherwise scan the whole side and find nothing.
+    const bool new_best = side.count == 0 ||
+        (is_bid ? o.price > side.prices[side.count - 1]
+                : o.price < side.prices[side.count - 1]);
+    int32_t lvl_idx = new_best ? -1 : side.find_level(o.price, is_bid);
     bool created_level = false;
     if (lvl_idx < 0) {
         lvl_idx = side.insert_level(o.price, is_bid);
@@ -374,7 +384,7 @@ Qty OrderBook::available_liquidity(const Order& incoming) const noexcept {
     const bool  buy  = incoming.is_buy();
     const Side& side = buy ? asks_ : bids_;
     uint64_t total = 0;
-    for (uint32_t i = 0; i < side.count; ++i) {
+    for (uint32_t i = side.count; i-- > 0; ) {
         const Price px = side.prices[i];
         if (incoming.type != OrderType::Market) {
             if (buy  && incoming.price < px) break;
@@ -407,7 +417,8 @@ bool OrderBook::try_match(Order& incoming) noexcept {
     bool stp_walled = false;
 
     while (incoming.qty_remaining > 0 && passive_side.count > 0) {
-        Price best_passive = passive_side.prices[0];
+        const uint32_t best = passive_side.count - 1;
+        Price best_passive = passive_side.prices[best];
 
         // IOC and FOK are limit orders with a time-in-force; only a true
         // Market order ignores its price.
@@ -416,9 +427,9 @@ bool OrderBook::try_match(Order& incoming) noexcept {
             if (!aggressor_is_buy && incoming.price > best_passive) break;
         }
 
-        // Always work level index 0 (best).
-        while (passive_side.head_idxs[0] != NULL_IDX && incoming.qty_remaining > 0) {
-            uint32_t slot = passive_side.head_idxs[0];
+        // Always work the best level, stored last.
+        while (passive_side.head_idxs[best] != NULL_IDX && incoming.qty_remaining > 0) {
+            uint32_t slot = passive_side.head_idxs[best];
 
             // Self-trade prevention: if the head-of-queue passive order
             // belongs to the same (non-zero) account as the aggressor,
@@ -436,7 +447,7 @@ bool OrderBook::try_match(Order& incoming) noexcept {
 
             // Update quantities.
             slots_.qtys[slot]       -= fill_qty;
-            passive_side.qtys[0]    -= fill_qty;
+            passive_side.qtys[best]    -= fill_qty;
             incoming.qty_remaining  -= fill_qty;
 
             // Fire execution report.
@@ -457,21 +468,21 @@ bool OrderBook::try_match(Order& incoming) noexcept {
 
             if (slots_.qtys[slot] == 0) {
                 // Passive order fully filled — dequeue from head and free.
-                passive_side.head_idxs[0] = slots_.nexts[slot];
+                passive_side.head_idxs[best] = slots_.nexts[slot];
                 // If the level is now empty, reset tail too.
-                if (passive_side.head_idxs[0] == NULL_IDX)
-                    passive_side.tail_idxs[0] = NULL_IDX;
+                if (passive_side.head_idxs[best] == NULL_IDX)
+                    passive_side.tail_idxs[best] = NULL_IDX;
                 else
-                    slots_.prevs[passive_side.head_idxs[0]] = NULL_IDX;
-                passive_side.order_counts[0] -= 1;
+                    slots_.prevs[passive_side.head_idxs[best]] = NULL_IDX;
+                passive_side.order_counts[best] -= 1;
                 index_.remove(slots_.ids[slot]);
                 slots_.free_slot(slot);
             }
         }
 
         // Remove exhausted level.
-        if (passive_side.order_counts[0] == 0)
-            passive_side.remove_level(0);
+        if (passive_side.order_counts[best] == 0)
+            passive_side.remove_level(best);
     }
     return stp_walled;
 }
@@ -503,24 +514,28 @@ void OrderBook::remove_order_from_level(uint8_t side_idx, uint32_t level_idx,
 BestQuote OrderBook::best_quote() const noexcept {
     BestQuote q{};
     q.symbol    = symbol_;
-    q.bid_price = bids_.count > 0 ? bids_.prices[0] : PRICE_INVALID;
-    q.ask_price = asks_.count > 0 ? asks_.prices[0] : PRICE_INVALID;
-    q.bid_qty   = bids_.count > 0 ? bids_.qtys[0]   : 0;
-    q.ask_qty   = asks_.count > 0 ? asks_.qtys[0]   : 0;
+    q.bid_price = bids_.count > 0 ? bids_.prices[bids_.count - 1] : PRICE_INVALID;
+    q.ask_price = asks_.count > 0 ? asks_.prices[asks_.count - 1] : PRICE_INVALID;
+    q.bid_qty   = bids_.count > 0 ? bids_.qtys[bids_.count - 1]   : 0;
+    q.ask_qty   = asks_.count > 0 ? asks_.qtys[asks_.count - 1]   : 0;
     return q;
 }
 
 std::size_t OrderBook::bid_depth(std::span<PriceLevel> out) const noexcept {
     std::size_t n = std::min(out.size(), static_cast<std::size_t>(bids_.count));
-    for (std::size_t i = 0; i < n; ++i)
-        out[i] = { bids_.prices[i], bids_.qtys[i], bids_.order_counts[i], bids_.head_idxs[i] };
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t j = bids_.count - 1 - i;
+        out[i] = { bids_.prices[j], bids_.qtys[j], bids_.order_counts[j], bids_.head_idxs[j] };
+    }
     return n;
 }
 
 std::size_t OrderBook::ask_depth(std::span<PriceLevel> out) const noexcept {
     std::size_t n = std::min(out.size(), static_cast<std::size_t>(asks_.count));
-    for (std::size_t i = 0; i < n; ++i)
-        out[i] = { asks_.prices[i], asks_.qtys[i], asks_.order_counts[i], asks_.head_idxs[i] };
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t j = asks_.count - 1 - i;
+        out[i] = { asks_.prices[j], asks_.qtys[j], asks_.order_counts[j], asks_.head_idxs[j] };
+    }
     return n;
 }
 
