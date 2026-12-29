@@ -109,6 +109,28 @@ static void test_simple_match() {
     CHECK(q.ask_qty   == 100,             "Ask qty reduced to 100");
 }
 
+static void test_duplicate_order_id_rejected() {
+    std::vector<FillRecord> fills;
+    BookFixture fx(fills);
+    OrderBook& book = fx.book;
+
+    book.add_order(make_order(1, Side::Sell, to_price(100.0), 50));
+    book.add_order(make_order(7, Side::Buy,  to_price(99.0),  10));
+
+    // Same ID, different price, would rest in the book.
+    CHECK(!book.add_order(make_order(7, Side::Buy, to_price(98.0), 5)),
+          "Duplicate ID rejected");
+
+    // Same ID, but priced at 100 so it would trade with order 1.
+    CHECK(!book.add_order(make_order(7, Side::Buy, to_price(100.0), 5)),
+          "Crossing duplicate rejected");
+    CHECK(fills.empty(), "Rejected duplicate did not trade");
+
+    // The original order 7 must still work normally.
+    CHECK(book.cancel_order(7), "Original order can be cancelled");
+    CHECK(book.best_quote().bid_price == PRICE_INVALID, "No bid left after cancel");
+}
+
 static void test_price_time_priority() {
     std::vector<FillRecord> fills;
     BookFixture fx(fills);
@@ -386,6 +408,7 @@ int main() {
     test_fok_atomicity();
     test_self_trade_prevention();
     test_invariants_random();
+    test_duplicate_order_id_rejected();
 
     printf("\nResults: %d passed, %d failed\n", passed, failed);
     return failed > 0 ? 1 : 0;

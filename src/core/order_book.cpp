@@ -222,6 +222,12 @@ OrderBook::OrderBook(SymbolId symbol, MatchCallback on_match)
 bool OrderBook::add_order(const Order& order) noexcept {
     ++stat_orders_;
     Order o = order;
+      // Reject an ID that is already live, before it can match.
+    uint32_t slot_found; uint8_t side_found;
+    if (index_.lookup(o.id, slot_found, side_found)) {
+        ++stat_rejected_;
+        return false;
+    }
 
     if (o.type == OrderType::Market || o.type == OrderType::IOC || o.type == OrderType::FOK) {
         // FOK is all-or-none and atomic: check liquidity BEFORE executing so a
