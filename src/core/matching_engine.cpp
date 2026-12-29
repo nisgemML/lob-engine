@@ -101,7 +101,7 @@ void MatchingEngine::run_loop() noexcept {
     while (running_.load(std::memory_order_relaxed)) {
         // Busy-poll: no condition variable, no mutex.
         // The SPSC queue's acquire-load is the only synchronization.
-        if (inbound_.try_pop(msg)) [[likely]] {
+        if (next_message(msg)) [[likely]] {
             process_message(msg);
             stat_messages_.fetch_add(1, std::memory_order_relaxed);
         } else {
@@ -113,7 +113,7 @@ void MatchingEngine::run_loop() noexcept {
     }
 
     // Drain remaining messages on shutdown.
-    while (inbound_.try_pop(msg))
+    while (next_message(msg))
         process_message(msg);
 }
 

@@ -17,6 +17,7 @@
 #include "core/types.hpp"
 #include "core/spsc_queue.hpp"
 #include "core/order_book.hpp"
+#include "util/function_ref.hpp"
 #include <array>
 #include <atomic>
 #include <thread>
@@ -76,6 +77,7 @@ public:
 
     // Enqueue an inbound message (called from producer thread).
     [[nodiscard]] bool submit(const MarketDataMsg& msg) noexcept {
+        if (source_) [[unlikely]] return false;   // nobody reads inbound_
         return inbound_.try_push(msg);
     }
 
@@ -106,6 +108,15 @@ public:
     [[nodiscard]] uint64_t matches_generated() const noexcept {
         return stat_matches_.load(std::memory_order_relaxed);
     }
+
+    // Read messages from `source` instead of the built-in single-producer
+    // queue. This is how several threads feed one engine: `source` merges
+    // them. It is called only on the engine thread, and each call also means
+    // the previous message has been fully processed. The callable must
+    // outlive the engine thread. Call before start(); submit() then always
+    // returns false.
+    using InboundSource = util::function_ref<bool(MarketDataMsg&)>;
+    void set_inbound_source(InboundSource source) noexcept { source_ = source; }
 
     // What to do when the outbound queue is full. Default (false): drop the
     // report and count it in reports_dropped(). True: wait for space, so no
@@ -148,6 +159,9 @@ public:
 
 private:
     void run_loop() noexcept;
+    [[nodiscard]] bool next_message(MarketDataMsg& msg) noexcept {
+        return source_ ? source_(msg) : inbound_.try_pop(msg);
+    }
     void process_message(const MarketDataMsg& msg) noexcept;
     void on_execution(const ExecutionReport& rpt) noexcept;
 
@@ -163,6 +177,7 @@ private:
     std::atomic<uint64_t> stat_matches_{0};
     std::atomic<uint64_t> stat_reports_dropped_{0};
 
+    InboundSource source_{};                // set before start(), then read-only
     bool wait_when_outbound_full_ = false;  // set before start(), then read-only
 
     bool pinned_          = false;
