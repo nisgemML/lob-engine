@@ -273,6 +273,25 @@ opposite of what the old hash did.
 
 ---
 
+## New best price (`bench_best_level`)
+
+Cost of one add + cancel at a new best price, by number of resting levels.
+Core Ultra 7 155H laptop, WSL2, pinned but not isolated, GCC 15.2. Median of
+five runs' medians:
+
+| Levels | Before | After | At existing best, after (control) |
+|---|---|---|---|
+| 10 | 54 ns | 33 ns | 30 ns |
+| 1,000 | 441 ns | 30 ns | 30 ns |
+| 2,000 | 880 ns | 30 ns | 30 ns |
+| 4,000 | 2,968 ns | 30 ns | 30 ns |
+
+`bench_depth` at 60,000 live orders, old and new alternated 10 times: add
+48.0 to 44.2 ns, cancel 36.2 to 36.5 ns. Creating or removing a level at the
+*worst* price got slower; that case has not been measured on this machine.
+
+---
+
 ## Linux tuning for production
 
 See `docs/linux-tuning.md` for the full setup:

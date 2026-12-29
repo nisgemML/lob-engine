@@ -140,3 +140,7 @@ Scope is deliberate. Listed here so nobody has to discover it.
   impact), no hidden/iceberg orders, no anti-gaming randomisation of child
   size or timing, no venue routing, and POV never rests. The VWAP volume
   profile is supplied by the caller, not estimated from history.
+- **Rejected orders are not reported to the sender.** `OrderBook::add_order`
+  returns false for a duplicate live id, an unfillable FOK or a full book, but
+  `MatchingEngine` ignores that result, so nothing appears on the outbound
+  queue. An order id can also be reused once its order is filled or cancelled.

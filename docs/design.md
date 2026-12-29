@@ -125,20 +125,37 @@ struct Side {
 The matching loop iterates `prices[]` to find the crossing level:
 ```cpp
 while (incoming.qty_remaining > 0 && passive_side.count > 0) {
-    Price best_passive = passive_side.prices[0]; // always index 0 (best)
+    Price best_passive = passive_side.prices[passive_side.count - 1]; // best is last
     if (incoming.price < best_passive) break;
     ...
 }
 ```
 
-Since we always work the front of the sorted array, `prices[0]` is almost
-always in L1. For deeper books (scanning multiple levels), the sequential
+Levels are sorted worst to best, so the best price is always the last live
+element, and it is almost always in L1. For deeper books (scanning multiple levels), the sequential
 access pattern lets the hardware prefetcher pull in the next cache line before
 we need it.
 
 `qtys[]` and `order_counts[]` are only accessed after a cross is confirmed.
 By keeping them in separate arrays, the price comparison loop doesn't pollute
 the cache with quantity data that's not needed for the decision.
+
+### Why the best price is stored last
+
+The arrays originally ran best to worst. A new best price then went in at
+index 0 and shifted every other level: about 3.0 us to add and cancel one at
+4,000 levels. Three changes brought that to about 30 ns at any depth tested:
+
+1. **Store the best price last,** so a new best is appended with no `memmove`.
+   On its own this made lookups at the best price slower, because
+   `find_level` still scanned from index 0.
+2. **Scan from the back,** where the best price now is.
+3. **Skip the scan** when a price beats the current best. It cannot already
+   have a level, and the scan would otherwise cover the whole side.
+
+The cost moved to the other end: creating or removing the *worst* level now
+shifts every level. Activity concentrates near the best price, so that is the
+better side to be slow on. Numbers: BENCHMARK_RESULTS.md, "New best price".
 
 ### The level-index stability problem
 

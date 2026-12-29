@@ -4,6 +4,7 @@
 // Validates both correctness and that the SPSC queues wire up properly.
 
 #include "core/matching_engine.hpp"
+#include <atomic>
 #include <cstdio>
 #include <thread>
 #include <chrono>
@@ -177,6 +178,67 @@ static void test_market_order_e2e() {
     eng.stop();
 }
 
+// Rest one large sell, then send `n` one-lot buys: n matches, n reports.
+static void submit_matches(MatchingEngine& eng, int n) {
+    while (!eng.submit(make_msg(MarketDataMsg::Type::NewOrder, 1, 0,
+                                Side::Sell, to_price(100.0), Qty(n)))) {
+        std::this_thread::yield();
+    }
+    for (int i = 0; i < n; ++i) {
+        while (!eng.submit(make_msg(MarketDataMsg::Type::NewOrder, OrderId(i + 2), 0,
+                                    Side::Buy, to_price(100.0), 1))) {
+            std::this_thread::yield();
+        }
+    }
+}
+
+// Default policy: nobody reads, so the outbound queue overflows. Every report
+// must be either delivered or counted as dropped.
+static void test_full_outbound_queue_counts_drops() {
+    constexpr int kMatches = 100'000;   // more than the 65,536-slot queue holds
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.start(-1);
+    submit_matches(eng, kMatches);
+    eng.stop();
+
+    uint64_t received = 0;
+    ExecutionReport rpt;
+    while (eng.poll_report(rpt)) ++received;
+    CHECK(eng.matches_generated() == kMatches, "All orders matched");
+    CHECK(eng.reports_dropped() > 0,           "Overflow is counted");
+    CHECK(received + eng.reports_dropped() == kMatches, "Received + dropped == matches");
+}
+
+// Opt-in policy: with a separate reader, the engine waits and loses nothing.
+static void test_wait_when_outbound_full_loses_nothing() {
+    constexpr int kMatches = 200'000;
+    MatchingEngine eng;
+    eng.register_symbol(0);
+    eng.set_wait_when_outbound_full(true);
+    eng.start(-1);
+
+    std::atomic<bool> stopped{false};
+    uint64_t received = 0;
+    std::thread reader([&] {
+        std::this_thread::sleep_for(50ms);   // start late so the queue fills
+        ExecutionReport rpt;
+        for (;;) {
+            const bool last_pass = stopped.load(std::memory_order_acquire);
+            while (eng.poll_report(rpt)) ++received;
+            if (last_pass) break;
+            std::this_thread::yield();
+        }
+    });
+    submit_matches(eng, kMatches);
+    eng.stop();                              // reader is still running here
+    stopped.store(true, std::memory_order_release);
+    reader.join();
+
+    CHECK(eng.reports_dropped() == 0, "Nothing dropped");
+    CHECK(received == kMatches,       "Every report received");
+}
+
 int main() {
     printf("=== Matching Engine Integration Tests ===\n\n");
 
@@ -185,6 +247,8 @@ int main() {
     test_multi_symbol_isolation();
     test_market_order_e2e();
     test_throughput_smoke();
+    test_full_outbound_queue_counts_drops();
+    test_wait_when_outbound_full_loses_nothing();
 
     printf("\nResults: %d passed, %d failed\n", passed, failed);
     return failed > 0 ? 1 : 0;
