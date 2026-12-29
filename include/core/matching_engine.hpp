@@ -107,6 +107,20 @@ public:
         return stat_matches_.load(std::memory_order_relaxed);
     }
 
+    // What to do when the outbound queue is full. Default (false): drop the
+    // report and count it in reports_dropped(). True: wait for space, so no
+    // report is lost and a slow reader slows matching down instead.
+    //
+    // Only enable this if another thread keeps calling poll_report() until
+    // stop() has returned. Otherwise the engine thread waits forever.
+    // Call before start().
+    void set_wait_when_outbound_full(bool wait) noexcept { wait_when_outbound_full_ = wait; }
+
+    // Execution reports lost because the outbound queue was full.
+    [[nodiscard]] uint64_t reports_dropped() const noexcept {
+        return stat_reports_dropped_.load(std::memory_order_relaxed);
+    }
+
     // Read-only access to a registered symbol's book — nullptr if the
     // symbol was never registered. Intended for monitoring/introspection
     // (e.g. a recovery/restart check that the reconstructed book matches
@@ -147,6 +161,9 @@ private:
 
     std::atomic<uint64_t> stat_messages_{0};
     std::atomic<uint64_t> stat_matches_{0};
+    std::atomic<uint64_t> stat_reports_dropped_{0};
+
+    bool wait_when_outbound_full_ = false;  // set before start(), then read-only
 
     bool pinned_          = false;
     int  pin_cpu_id_      = -1;

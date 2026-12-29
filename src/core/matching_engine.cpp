@@ -152,9 +152,17 @@ void MatchingEngine::process_message(const MarketDataMsg& msg) noexcept {
 
 void MatchingEngine::on_execution(const ExecutionReport& rpt) noexcept {
     stat_matches_.fetch_add(1, std::memory_order_relaxed);
-    // Best-effort enqueue: if the outbound queue is full, drop the report
-    // and let the execution layer detect missing fills via sequence gaps.
-    static_cast<void>(outbound_.try_push(rpt));
+    if (outbound_.try_push(rpt)) [[likely]] return;
+
+    if (!wait_when_outbound_full_) {
+        stat_reports_dropped_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    // Spin briefly, then yield so the reader can run if it shares this core.
+    for (int spins = 0; !outbound_.try_push(rpt); ++spins) {
+        if (spins < 1000) __builtin_ia32_pause();
+        else              std::this_thread::yield();
+    }
 }
 
 } // namespace engine

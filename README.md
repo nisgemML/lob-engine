@@ -19,7 +19,7 @@ prefaults itself; `bench_depth` counts 0 faults while matching).
 - **Deep books (bug #16):** the order index's hash collapsed under
   sequential order ids. One cancel took 3.5 ms with 8,000 live orders. Now
   cancel is ~55 ns, flat to 60,000 live orders, and a structural test pins it.
-- **18 bugs found and documented below,** each with how it was caught.
+- **21 issues found and documented below,** each with how it was caught.
 - **Execution algorithms:** TWAP, VWAP and POV parent-order execution on top
   of the book: passive pegging at the near touch, IOC catch-up when behind
   schedule, a hard limit price, and arrival-price / interval-VWAP TCA. Every
@@ -260,6 +260,22 @@ all now fixed and regression-tested:**
     (killed at 150 s), which is why it was manual-only. It now verifies
     exact order, backs off to `yield`, runs in ~2 s, and is in ctest.
     Found via 13 compiler warnings, now 0.
+19. **A new best price shifted the whole book.** The best level sat at index
+    0, so adding and cancelling an order at a new best price took ~3.0 µs
+    with 4,000 levels. The best level is now stored last and new bests skip
+    the level search: ~30 ns at every depth tested. The worst price is now
+    the slow end. See docs/design.md §3 and `bench/bench_best_level.cpp`.
+20. **A duplicate live order id was accepted.** The index entry was
+    overwritten, so the first order stayed in the book but could not be
+    cancelled by id, and a crossing duplicate could trade. `add_order` now
+    rejects an id that is already live, before matching.
+21. **Execution reports were dropped silently.** `on_execution` ignored a
+    failed push to a full outbound queue. In tick-to-trade, about 60% of
+    fills went missing at 1M events with nothing to show it. Drops are now
+    counted (`reports_dropped()`), and `set_wait_when_outbound_full(true)`
+    makes the engine wait instead. Waiting is opt-in because it needs a
+    separate reader thread: submitting and polling on one thread could
+    deadlock.
 
 ---
 
