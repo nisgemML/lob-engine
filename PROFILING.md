@@ -39,9 +39,9 @@ just not the same code path, and citing one as if it were the other (an
 earlier mistake caught while reconciling this repo's numbers) produces a
 false "discrepancy" that isn't actually there.
 
-The p99 spikes on add/cancel are L2/LLC misses from the cold order-index hash
-lookup when the working set (65,536-slot pool × 64 bytes = 4 MB) exceeds L2.
-On an isolated core with a warm working set the p99 converges to 2–3× p50.
+The add/cancel p99 of tens of microseconds is far more than a few cache misses
+can cost. In a shared container the likely cause is the OS scheduler. No
+isolated-core run has been recorded to confirm that.
 
 cancel_order is O(1) since the doubly-linked intrusive list was introduced
 (see `include/util/function_ref.hpp` and `src/core/order_book.cpp`). The
@@ -176,8 +176,7 @@ thread and context-switch overhead exceeding any such overlap benefit
 once thread count is pushed well past what one core can usefully
 interleave.
 
-**What this means for the "expected on isolated cores" claim below:**
-that projection is unchanged in spirit — genuinely independent cores
+**What to expect on isolated cores:** genuinely independent cores
 should scale close to linearly, since each shard's `OrderBook` working
 set then stays resident in ITS OWN L2/L3, with no time-slicing
 contention at all — but this 1-core sandbox cannot itself validate it.
@@ -189,10 +188,6 @@ less clean story than the simple prediction.
 previous version of this note's explanation) doesn't apply — there's
 only one core to run on. Time-slicing contention between shard threads,
 not cache-line migration between cores, is the mechanism here.
-
-**Expected on isolated cores:** each shard runs on its own pinned core with no
-migrations; the 4 MB working set stays in L2/L3 local to that core.
-Scaling should be ≥0.95× per doubling, i.e. 2 shards → ~1.90× aggregate.
 
 ---
 
