@@ -292,8 +292,24 @@ five runs' medians:
 
 The old book's cost jumps past about 2,000 levels instead of growing steadily.
 Each level takes 24 bytes across the five arrays, so 2,048 levels fill a 48 KB
-L1 data cache. That is the likely reason, not yet confirmed with cache-miss
-counters; `scripts/hw_bench.sh` measures it on an isolated core.
+L1 data cache. To test that, `scripts/hw_bench.sh` measures more depths (same laptop, WSL2, CPU
+not isolated, median of 5 runs):
+
+| Levels | Before | Before, per level | After |
+|---|---|---|---|
+| 10 | 64.9 ns | - | 37.1 ns |
+| 500 | 262.0 ns | 0.52 ns | 35.4 ns |
+| 1,000 | 483.9 ns | 0.48 ns | 34.2 ns |
+| 1,500 | 688.9 ns | 0.46 ns | 33.1 ns |
+| 2,000 | 925.5 ns | 0.46 ns | 33.1 ns |
+| 2,500 | 1,658.5 ns | 0.66 ns | 40.2 ns |
+| 3,000 | 2,317.0 ns | 0.77 ns | 31.3 ns |
+| 4,000 | 3,074.4 ns | 0.77 ns | 32.0 ns |
+
+Up to 2,000 levels the cost per level is steady. It then rises by about two
+thirds and is steady again from 3,000. The step falls where 24 bytes per level
+outgrows the 48 KB L1, as predicted. WSL2 gave no hardware counters, so this is
+consistent with L1 misses but does not prove them.
 
 ---
 
@@ -301,7 +317,8 @@ counters; `scripts/hw_bench.sh` measures it on an isolated core.
 
 See `docs/linux-tuning.md` for the full setup:
 `isolcpus`, `nohz_full`, `SCHED_FIFO` priority 50, RCU offload,
-interrupt affinity — reduces p99.9 from 238ns to ~60–80ns on isolated cores.
+interrupt affinity. No isolated-core run has been recorded yet, so no
+improvement is claimed here.
 
 ---
 

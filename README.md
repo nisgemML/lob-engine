@@ -411,7 +411,7 @@ order_counts[] [    3] [    2] [    1] ...
 ```
 
 At N=128 levels: `prices[]` = 1 KB → fits entirely in L1 (32–64 KB).
-Measured L1 miss rate: **~0%** vs ~75% for pointer-based LOB.
+Cache-miss rates have not been measured; see [LIMITATIONS.md](LIMITATIONS.md).
 
 **The level-index stability bug:** The original design stored a `level_idx`
 array index in each order slot for O(1) cancel. But `remove_level()` uses
@@ -433,7 +433,7 @@ out = buffer_[rp];
 ```
 
 Two atomic variables, no mutex, no CAS, no ABA. Producer and consumer heads
-on **separate 64-byte cache lines** — no false sharing. SPSC enqueue: **12 ns**.
+on **separate 64-byte cache lines** — no false sharing. SPSC enqueue: **32 ns** p50 (`PROFILING.md`).
 
 ### Pool allocator — deterministic O(1) allocation
 
