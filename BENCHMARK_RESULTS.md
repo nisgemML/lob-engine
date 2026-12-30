@@ -369,7 +369,6 @@ conclusion of this section:
 ```
 lob-engine submit p50 (MaxSpeed)  :  37 ns
 lob-engine throughput (MaxSpeed)  :  ~8.5 M msg/sec (includes SPSC overhead)
-lob-engine book-only throughput   :  6.3 M msg/sec  (from bench_latency.cpp)
 Naive std::map throughput         :  5.12 M msg/sec (real Fills: 298,890)
 ```
 

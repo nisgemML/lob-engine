@@ -188,6 +188,9 @@ add_executable(test_histogram tests/test_histogram.cpp)
 target_link_libraries(test_histogram PRIVATE engine_core)
 add_test(NAME Histogram COMMAND test_histogram)
 
+# A short run: fails if any timed operation did not really happen.
+add_test(NAME LatencyBenchValid COMMAND bench_latency 10000)
+
 add_executable(bench_cache bench/bench_cache.cpp)
 target_link_libraries(bench_cache PRIVATE engine_core)
 

@@ -21,7 +21,10 @@ prefaults itself; `bench_depth` counts 0 faults while matching).
 - **Deep books (bug #16):** the order index's hash collapsed under
   sequential order ids. One cancel took 3.5 ms with 8,000 live orders. Now
   cancel is ~55 ns, flat to 60,000 live orders, and a structural test pins it.
-- **23 issues found and documented below,** each with how it was caught.
+- **Order to fill report:** 309 ns p50, 381 ns p99, 757 ns p99.9, through both
+  queues and the engine thread. Laptop under WSL2, pinned but not isolated; see
+  [PROFILING.md](PROFILING.md).
+- **24 issues found and documented below,** each with how it was caught.
 - **Execution algorithms:** TWAP, VWAP and POV parent-order execution on top
   of the book: passive pegging at the near touch, IOC catch-up when behind
   schedule, a hard limit price, and arrival-price / interval-VWAP TCA. Every
@@ -290,6 +293,11 @@ all now fixed and regression-tested:**
     from then on. Earlier replays compared the book only at three cut points
     in the day and missed it. The limit is now 8,192 per side, tested with a
     5,000-level book. Cost in `bench_depth`: about 1-3 ns per operation.
+24. **The latency benchmark timed refused orders.** `bench_latency` added
+    500,000 resting orders to a book that holds 65,536. Only 65,136 timed adds
+    were accepted, and none of the 500,000 timed cancels found an order, so its
+    published numbers were meaningless. It now checks every timed operation and
+    exits with an error if one fails. CI runs it as a test.
 
 ---
 
@@ -297,8 +305,8 @@ all now fixed and regression-tested:**
 
 Every number below is pasted from a committed run in
 [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md); `scripts/update_readme.py` refuses
-to let the two drift. Container numbers are what we have; isolated-core numbers
-are pending and are **not** predicted here.
+to let the two drift. Results are from a container or a laptop, as labelled;
+isolated-core numbers are pending and are **not** predicted here.
 
 <!-- BENCH:START -->
 ### Order flow replay — 500K synthetic events (Ubuntu 24.04 LTS, GCC 13.3.0, -O3 -march=native (AVX2), x86-64 container (no `isolcpus`, no `SCHED_FIFO`))
@@ -314,10 +322,8 @@ p99.9 is scheduler jitter from the container. See
 [docs/linux-tuning.md](docs/linux-tuning.md) for the isolated-core setup;
 the table will be replaced by an isolated run when one is recorded.
 
-Note: this is `bench_replay.cpp`'s full order-flow-replay submit path, not
-the same measurement as `PROFILING.md`'s isolated SPSC-only push benchmark
-(32ns, from `bench_latency.cpp`) — different code paths, both real, not
-directly comparable. See `PROFILING.md` §1 for that distinction spelled out.
+This is the cost of a push while the engine is busy. `PROFILING.md` §1 has add,
+cancel, trade and order-to-fill latencies from `bench_latency`.
 
 ### AVX2 vs scalar `find_level` — N=128 price levels, 5M iterations
 
@@ -341,7 +347,7 @@ Before bug #16's fix, cancel cost was 62 µs at 1,000 live orders and
 
 (An earlier "hot path cost breakdown" table listed per-component figures,
 including a pool allocator the engine doesn't use and an SPSC figure that
-conflicted with the measured 32 ns above, with no benchmark behind them.
+conflicted with the measured one, with no benchmark behind them.
 It has been removed.)
 
 ---
@@ -436,7 +442,7 @@ out = buffer_[rp];
 ```
 
 Two atomic variables, no mutex, no CAS, no ABA. Producer and consumer heads
-on **separate 64-byte cache lines** — no false sharing. SPSC enqueue: **32 ns** p50 (`PROFILING.md`).
+on **separate 64-byte cache lines** — no false sharing. Push cost is in `PROFILING.md`.
 
 ### Order slots — fixed pool with a free list
 
@@ -591,7 +597,7 @@ lob-engine/
 │   │                            # now multi-symbol, bursty, with Modify
 │   │                            # traffic, and a corrected naive baseline
 │   ├── bench_avx2.cpp          # AVX2 vs scalar find_level comparison
-│   ├── bench_latency.cpp       # Per-operation latency breakdown
+│   ├── bench_latency.cpp       # p50-p99.99 for add, cancel, trade and round trip
 │   ├── bench_throughput.cpp    # Sustained msgs/sec
 │   ├── bench_multisymbol.cpp   # Real MultiSymbolEngine throughput —
 │   │                            # previously bypassed the actual class
@@ -604,7 +610,7 @@ lob-engine/
 │   └── soak_test.cpp           # Long-running stability check: memory
 │                                # growth, latency, correctness under
 │                                # sustained load
-├── tests/                      # 23 ctest entries, listed under Testing
+├── tests/                      # 24 ctest entries, listed under Testing
 ├── cmake/
 │   └── run_replay_determinism.cmake  # ctest driver for ReplayDeterminism
 ├── fuzz/                       # libFuzzer harness for wire parser
@@ -670,7 +676,8 @@ ctest --test-dir build --output-on-failure
 | `soak_test` (smoke) | pass/fail | 15s sustained-load correctness + memory-growth check; see `BENCHMARK_RESULTS.md` for a real 75s run |
 | `test_conservation` | 1M events × 5 seeds (+10M in a dedicated CI job) | Model-based differential fuzzer — see Correctness above |
 | `replay_trace` (`ReplayDeterminism`) | 500K-event trace | Record → replay in a fresh process → fills byte-identical |
-| **All of the above** | 23 ctest entries | **0 failures, in Release, ASan+UBSan and TSan** |
+| `bench_latency` (smoke) | pass/fail | Every timed operation really happened |
+| **All of the above** | 24 ctest entries | **0 failures, in Release, ASan+UBSan and TSan** |
 
 ---
 

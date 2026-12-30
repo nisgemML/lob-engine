@@ -11,3 +11,5 @@ compile_commands.json
 perf_out/
 build_test/
 build-*/
+hw_bench.txt
+latency_report.txt
