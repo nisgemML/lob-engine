@@ -20,7 +20,9 @@ static constexpr uint32_t NULL_IDX = UINT32_MAX;
 
 class OrderBook {
 public:
-    static constexpr std::size_t kMaxLevels = 4096;
+    // Per side. 4,096 was too few: AAPL on NASDAQ, 2020-01-30, reached 4,232 bid
+    // levels, and the engine then refused orders at new prices.
+    static constexpr std::size_t kMaxLevels = 8192;
     static constexpr std::size_t kMaxOrders = 65536;
 
     // Non-owning: the callable must outlive the book. See util/function_ref.hpp.

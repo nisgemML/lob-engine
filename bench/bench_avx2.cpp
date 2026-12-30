@@ -14,10 +14,10 @@
 //
 // Why this matters:
 // find_level() is called on every add_order and cancel — it is in the
-// matching engine hot path. At kMaxLevels=4096 and active levels 20–200,
+// matching engine hot path. With 20–200 active levels,
 // AVX2 compares 4 int64_t per instruction (VPCMPEQQ): a quarter of the loop
 // iterations. Measured end-to-end speedup is 1.6x at p50, not 4x.
-// At full 4096 levels: scalar ~4096 cycles worst-case vs AVX2 ~1024 cycles.
+// At 4096 levels: scalar ~4096 cycles worst-case vs AVX2 ~1024 cycles.
 //
 // Compile: g++ -std=c++20 -O3 -march=native -mavx2 -I include bench/bench_avx2.cpp -o bench_avx2
 // Run:     ./bench_avx2
