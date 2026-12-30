@@ -371,7 +371,7 @@ Feed (UDP/sim)
 ```
 
 The matching path takes **no mutexes, makes no heap allocations, and makes no
-system calls** after startup. That now includes page faults: the 4.4 MiB book
+system calls** after startup. That now includes page faults: the 4.6 MiB book
 is fully written at construction (bug #17).
 
 ---
@@ -387,12 +387,13 @@ version processes one `int64_t` per iteration; the AVX2 version uses
 ```cpp
 // AVX2: 4 × int64 compared per instruction
 __m256i target = _mm256_set1_epi64x(price);
-for (uint32_t i = 0; i < n; i += 4) {
-    __m256i chunk  = _mm256_loadu_si256((__m256i*)(prices + i));
+for (uint32_t i = count; i >= 4; i -= 4) {      // the best price is last
+    __m256i chunk  = _mm256_loadu_si256((__m256i*)(prices + i - 4));
     __m256i cmp    = _mm256_cmpeq_epi64(chunk, target);
     int     mask   = _mm256_movemask_epi8(cmp);
-    if (mask) return i + (__builtin_ctz(mask) / 8);
+    if (mask) return i - 1 - __builtin_clz(mask) / 8;
 }
+// the last 0-3 levels are checked one at a time
 ```
 
 Measured speedup: **1.6× at p50** (42 ns vs 67 ns, N=128 levels).
@@ -407,9 +408,9 @@ and pointer-chase per match — each a likely cache miss.
 Struct-of-arrays separates hot (price) from cold (qty, count):
 
 ```
-prices[]       [99.95] [99.90] [99.85] ...   ← L1-resident during match sweep
-qtys[]         [ 1000] [  500] [  200] ...   ← touched only on confirmed cross
-order_counts[] [    3] [    2] [    1] ...
+prices[]       ... [99.85] [99.90] [99.95]   ← searched; best price last
+qtys[]         ... [  200] [  500] [ 1000]   ← touched only when needed
+order_counts[] ... [    1] [    2] [    3]
 ```
 
 At N=128 levels: `prices[]` = 1 KB → fits entirely in L1 (32–64 KB).
@@ -419,8 +420,8 @@ Cache-miss rates have not been measured; see [LIMITATIONS.md](LIMITATIONS.md).
 array index in each order slot for O(1) cancel. But `remove_level()` uses
 `memmove` to keep the arrays sorted — invalidating stored indices. Fixed by
 storing the order's **price** instead (stable across shifts) and doing an
-O(depth) `find_level(price)` on cancel. Faster in practice: depth is small
-and the scan is L1-resident.
+O(depth) `find_level(price)` on cancel. The scan starts at the best price,
+where most cancels happen, so it is usually short.
 
 ### Lock-free SPSC — release/acquire only
 
@@ -437,18 +438,18 @@ out = buffer_[rp];
 Two atomic variables, no mutex, no CAS, no ABA. Producer and consumer heads
 on **separate 64-byte cache lines** — no false sharing. SPSC enqueue: **32 ns** p50 (`PROFILING.md`).
 
-### Pool allocator — deterministic O(1) allocation
+### Order slots — fixed pool with a free list
 
-Every `Order` lives in a pre-allocated `mmap`'d slab pinned with `mlock`.
-Allocation = free-list head load + pointer swap. **~3–5 ns, no system calls,
-no page faults after warmup.**
+Resting orders live in fixed arrays inside `OrderBook`, linked by slot index.
+Taking or returning a slot pops or pushes the head of a free list, so the
+matching path never calls the allocator. `util::PoolAllocator` is a separate,
+tested component that the engine does not use.
 
 ### Fibonacci hashing
 
 Order ID → slot lookup uses Fibonacci hashing (`key × 2⁶⁴/φ >> shift`).
-Maps sequential integer IDs uniformly — avoids the modulo clustering that
-causes linear probing to degrade on sequential workloads.
-Expected probe length: **1.5 at 50% load**.
+Sequential ids spread evenly: with 60,000 of them live, the longest run of
+occupied slots is 2. An earlier version of this hash did the opposite (bug #16).
 
 ---
 
@@ -553,7 +554,7 @@ lob-engine/
 │   ├── core/
 │   │   ├── types.hpp                # Price, Qty, Order, ExecutionReport
 │   │   ├── spsc_queue.hpp           # Lock-free SPSC (release/acquire, no fence)
-│   │   ├── mpmc_queue.hpp           # Lock-free MPMC (Vyukov per-slot sequence)
+│   │   ├── mpmc_queue.hpp           # Bounded MPMC (Vyukov per-slot sequence)
 │   │   ├── order_book.hpp           # SoA LOB + AVX2 find_level
 │   │   ├── matching_engine.hpp      # Orchestrator + thread management +
 │   │   │                            # checked CPU pin / SCHED_FIFO status
@@ -603,8 +604,7 @@ lob-engine/
 │   └── soak_test.cpp           # Long-running stability check: memory
 │                                # growth, latency, correctness under
 │                                # sustained load
-├── tests/                      # 12 suites + ReplayDeterminism + soak
-│                                # smoke check, 400+ assertions
+├── tests/                      # 23 ctest entries, listed under Testing
 ├── cmake/
 │   └── run_replay_determinism.cmake  # ctest driver for ReplayDeterminism
 ├── fuzz/                       # libFuzzer harness for wire parser
@@ -651,31 +651,33 @@ ctest --test-dir build --output-on-failure
 
 | Suite | Assertions | What it covers |
 |-------|-----------|----------------|
-| `test_order_book` | 43 | Price-time priority, FIFO, cancel, partial fills, modify increase/decrease priority, IOC remainder expiry, FOK atomicity, self-trade prevention, 100K-event property invariant |
-| `test_spsc` | 12 | 2M-item FIFO ordering, wrap-around stress, concurrent — TSan-clean |
+| `test_order_book` | 54 | Price-time priority, FIFO, cancel, partial fills, modify increase/decrease priority, IOC remainder expiry, FOK atomicity, self-trade prevention, 100K-event property invariant |
+| `test_spsc` | 13 | 2M-item FIFO ordering, wrap-around stress, concurrent — TSan-clean |
 | `test_mpmc` | 24 | 1P×1C through 8P×4C — every item received exactly once |
-| `test_matching` | 8 | End-to-end cross, cancel-before-match, multi-symbol isolation |
+| `test_spsc_unit` | 13 | Full, empty and wrap-around behavior on one thread |
+| `test_order_index` | 20,019 | Hash index at 60,000 live orders: longest cluster, wrap-around, delete and re-add |
+| `test_matching` | 37 | End-to-end cross, cancel-before-match, multi-symbol isolation, reject reasons, waiting when the outbound queue is full |
 | `test_allocator` | 84 | Exhaust/recover, free-list integrity, 1M alloc/free cycles |
 | `test_histogram` | 21 | Bucket indexing, percentile accuracy, concurrent recording |
 | `test_multi_symbol_engine` | 40 | Routing consistency, unregistered-symbol rejection, honest pin/realtime status — the class did not compile before this suite existed |
-| `test_replay` | 10 | `ReplayResult` zero-init regression, trace round-trip, bad-magic rejection — `replay.hpp` had no dedicated tests before |
+| `test_replay` | 11 | `ReplayResult` zero-init regression, trace round-trip, bad-magic rejection — `replay.hpp` had no dedicated tests before |
 | `test_market_data` | 37 | Wire decode correctness, gap detection, and the heap-overflow regression — `MarketDataIngestion` had no dedicated tests before |
 | `feed_to_execution_demo` | 20 | Wire bytes → feed handler → matching engine → execution report, end to end |
-| `recovery_demo` | 14 | WAL-replay reconstructs exact pre-crash book state |
+| `recovery_demo` | 15 | WAL-replay reconstructs exact pre-crash book state |
 | `test_exec_schedule` | 39 | TWAP/VWAP/POV targets exact to the share, monotone, boundary-exact over a session in ns, invalid params |
 | `test_exec_algo` | 118 | Completion, schedule adherence, POV participation, limit price in a rally/selloff, max child size, determinism, 60-run invariant sweep — all re-checked by an independent fill sink |
 | `exec_algo_demo` | pass/fail | TCA table; fails on any overfill or limit violation |
 | `soak_test` (smoke) | pass/fail | 15s sustained-load correctness + memory-growth check; see `BENCHMARK_RESULTS.md` for a real 75s run |
 | `test_conservation` | 1M events × 5 seeds (+10M in a dedicated CI job) | Model-based differential fuzzer — see Correctness above |
 | `replay_trace` (`ReplayDeterminism`) | 500K-event trace | Record → replay in a fresh process → fills byte-identical |
-| **Total (unit/property)** | **470** | **0 failures — verified under Release, ASan+UBSan, and TSan** |
+| **All of the above** | 23 ctest entries | **0 failures, in Release, ASan+UBSan and TSan** |
 
 ---
 
 ## What Is Not Here (Intentionally)
 
 **Network transport:** `MarketDataIngestion` accepts `span<const uint8_t>`.
-Plugging in DPDK or kernel-bypass UDP is a one-function change.
+A kernel-bypass receiver would feed the same function; none is built here.
 `examples/feed_to_execution_demo.cpp` demonstrates the integration piece
 that transport plugs into — draining `MarketDataIngestion`'s output and
 calling `MatchingEngine::submit()` — which had no code anywhere
@@ -692,10 +694,8 @@ rotation, and compaction — see LIMITATIONS.md.
 
 **Multi-symbol parallelism** is implemented (`MultiSymbolEngine`, one
 thread per shard, hash-routed by symbol) — but did not compile at all
-until this update (see Correctness, bugs 6-8), and its scaling numbers in
-`BENCHMARK_RESULTS.md`/`PROFILING.md` §4 are honestly reported from a
-single-core sandbox that cannot demonstrate genuine cross-core
-parallelism. What's still out of scope regardless of core count is
+until its test was written (see Correctness, bugs 6-8). Scaling numbers
+from one core and from an 8-core WSL2 laptop are in `PROFILING.md` §4. What's still out of scope regardless of core count is
 anything *cross-symbol*: combo/spread books, position limits by
 underlying — see LIMITATIONS.md.
 
