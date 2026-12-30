@@ -18,7 +18,7 @@ Scope is deliberate. Listed here so nobody has to discover it.
   regression coverage, including a test that specifically confirms
   traffic for each registered symbol stays on the shard it was assigned
   to at registration.
-- **Fixed capacity.** 4,096 price levels and 65,536 live orders per book.
+- **Fixed capacity.** 8,192 price levels per side and 65,536 live orders per book.
   Beyond that, `add_order` rejects, and does so cleanly — without leaving
   an orphaned empty price level behind (see the "bugs found" list in the
   README's Correctness section).

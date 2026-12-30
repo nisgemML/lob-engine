@@ -131,6 +131,26 @@ static void test_duplicate_order_id_rejected() {
     CHECK(book.best_quote().bid_price == PRICE_INVALID, "No bid left after cancel");
 }
 
+// AAPL on NASDAQ, 2020-01-30, had 4,232 bid levels at once. The old limit was 4,096.
+static void test_deep_book() {
+    std::vector<FillRecord> fills;
+    BookFixture fx(fills);
+    OrderBook& book = fx.book;
+    constexpr int kLevels = 5000;
+    int refused = 0;
+    for (int i = 0; i < kLevels; ++i) {
+        refused += !book.add_order(make_order(OrderId(2 * i + 1), Side::Buy,  to_price(90.0)  - Price(i), 10));
+        refused += !book.add_order(make_order(OrderId(2 * i + 2), Side::Sell, to_price(110.0) + Price(i), 10));
+    }
+    CHECK(refused == 0, "5,000 levels on each side all accepted");
+    // Sweep the bid side: every level must trade, best price first.
+    book.add_order(make_order(1'000'000, Side::Sell, to_price(90.0) - Price(kLevels), 10 * kLevels, OrderType::IOC));
+    CHECK(fills.size() == std::size_t(kLevels), "one fill per level");
+    bool in_order = true;
+    for (std::size_t i = 0; i < fills.size(); ++i) in_order &= fills[i].price == to_price(90.0) - Price(i);
+    CHECK(in_order, "filled best price first all the way down");
+}
+
 static void test_price_time_priority() {
     std::vector<FillRecord> fills;
     BookFixture fx(fills);
@@ -424,6 +444,7 @@ int main() {
     test_front_order();
     test_invariants_random();
     test_duplicate_order_id_rejected();
+    test_deep_book();
 
     printf("\nResults: %d passed, %d failed\n", passed, failed);
     return failed > 0 ? 1 : 0;

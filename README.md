@@ -19,7 +19,7 @@ prefaults itself; `bench_depth` counts 0 faults while matching).
 - **Deep books (bug #16):** the order index's hash collapsed under
   sequential order ids. One cancel took 3.5 ms with 8,000 live orders. Now
   cancel is ~55 ns, flat to 60,000 live orders, and a structural test pins it.
-- **22 issues found and documented below,** each with how it was caught.
+- **23 issues found and documented below,** each with how it was caught.
 - **Execution algorithms:** TWAP, VWAP and POV parent-order execution on top
   of the book: passive pegging at the near touch, IOC catch-up when behind
   schedule, a hard limit price, and arrival-price / interval-VWAP TCA. Every
@@ -83,7 +83,7 @@ This test found five bugs, all now fixed:
    for the order; if the slot pool was full (`kMaxOrders` = 65,536), the
    function returned "rejected" but left the just-created, empty level
    sitting in the book — corrupting `best_quote()` and permanently
-   consuming one of the 4,096 level slots. Found only once the model was
+   consuming one of the fixed level slots. Found only once the model was
    made capacity-aware (previously it had no order cap, so it never ran
    long enough in the same process to hit this) and the fuzzer was run
    past 65,536 concurrently-resting orders — the 1M-event/seed default
@@ -282,6 +282,12 @@ all now fixed and regression-tested:**
     duplicate id, insufficient liquidity (FOK), book full, unknown order or
     unknown symbol. An order that partly traded before the book was full gets
     its fills first, then a reject for the unfilled quantity.
+23. **The book was too small for a real one.** It held 4,096 price levels per
+    side. Replaying NASDAQ's AAPL for 2020-01-30 through the engine, the bid
+    side reached 4,232 levels at 15:45, and the engine refused 11,006 orders
+    from then on. Earlier replays compared the book only at three cut points
+    in the day and missed it. The limit is now 8,192 per side, tested with a
+    5,000-level book. Cost in `bench_depth`: about 1-3 ns per operation.
 
 ---
 
