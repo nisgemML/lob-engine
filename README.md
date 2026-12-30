@@ -1,5 +1,7 @@
 # lob-engine
 
+[![CI](https://github.com/nisgemML/lob-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/nisgemML/lob-engine/actions/workflows/ci.yml)
+
 A from-scratch C++20 limit-order-book matching engine for Linux x86-64:
 struct-of-arrays price levels, AVX2 level search, intrusive per-level order
 lists, a fixed pool with free-list, and lock-free SPSC ingress. No heap
