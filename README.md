@@ -21,6 +21,9 @@ prefaults itself; `bench_depth` counts 0 faults while matching).
 - **Deep books (bug #16):** the order index's hash collapsed under
   sequential order ids. One cancel took 3.5 ms with 8,000 live orders. Now
   cancel is ~55 ns, flat to 60,000 live orders, and a structural test pins it.
+- **Order to fill report:** 309 ns p50, 381 ns p99, 757 ns p99.9, through both
+  queues and the engine thread. Laptop under WSL2, pinned but not isolated; see
+  [PROFILING.md](PROFILING.md).
 - **24 issues found and documented below,** each with how it was caught.
 - **Execution algorithms:** TWAP, VWAP and POV parent-order execution on top
   of the book: passive pegging at the near touch, IOC catch-up when behind
@@ -302,8 +305,8 @@ all now fixed and regression-tested:**
 
 Every number below is pasted from a committed run in
 [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md); `scripts/update_readme.py` refuses
-to let the two drift. Container numbers are what we have; isolated-core numbers
-are pending and are **not** predicted here.
+to let the two drift. Results are from a container or a laptop, as labelled;
+isolated-core numbers are pending and are **not** predicted here.
 
 <!-- BENCH:START -->
 ### Order flow replay — 500K synthetic events (Ubuntu 24.04 LTS, GCC 13.3.0, -O3 -march=native (AVX2), x86-64 container (no `isolcpus`, no `SCHED_FIFO`))

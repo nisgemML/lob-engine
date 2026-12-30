@@ -21,17 +21,23 @@ without a note. See `docs/linux-tuning.md` for the isolated-core setup.
 
 ## 1. Single-symbol order book latency (`bench/bench_latency.cpp`)
 
-Two-vCPU cloud VM, nothing pinned or isolated, GCC 13.3, 1M samples each, 200
-levels a side, 10,000 live orders. Median of three runs:
+Laptop, Intel Core Ultra 7 155H, WSL2, GCC 15.2, 2026-12-30. Both threads pinned
+to separate cores, but **not isolated**. 1M samples each, 200 levels a side,
+10,000 live orders. Median of six runs:
 
 ```
-clock read (included in all)   p50  21 ns   p99   22 ns   p99.9     33 ns
-add (passive)                  p50  43 ns   p99   72 ns   p99.9    169 ns
-cancel                         p50  71 ns   p99  108 ns   p99.9    221 ns
-add (one trade)                p50  66 ns   p99  114 ns   p99.9    151 ns
-submit (queue push)            p50  95 ns   p99  115 ns   p99.9    142 ns
-order to fill report           p50 650 ns   p99  819 ns   p99.9  4,489 ns
+clock read (included in all)   p50  14 ns   p99  17 ns   p99.9  24 ns   p99.99     73 ns
+add (passive)                  p50  32 ns   p99  41 ns   p99.9  63 ns   p99.99    263 ns
+cancel                         p50  50 ns   p99  58 ns   p99.9  68 ns   p99.99    352 ns
+add (one trade)                p50  44 ns   p99  66 ns   p99.9  85 ns   p99.99    350 ns
+submit (queue push)            p50  49 ns   p99  59 ns   p99.9  92 ns   p99.99    331 ns
+order to fill report           p50 309 ns   p99 381 ns   p99.9 757 ns   p99.99 11,805 ns
 ```
+
+Across the six runs the round trip's p50 was 290-338 ns and its p99.9 655-873 ns.
+The worst single samples were tens of microseconds in most runs and 11.6 ms in
+one. Nothing here stops the OS from interrupting either thread, so that tail is
+expected until there is an isolated run.
 
 "Order to fill report" is the full round trip: queue to the engine thread, match,
 and queue back. The engine is idle before each sample.
