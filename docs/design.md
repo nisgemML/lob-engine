@@ -252,7 +252,7 @@ does not fault. Fix it on the host with `ulimit -l`/`limits.conf` or
 
 ### Page faults on the matching path (the engine itself)
 
-`sizeof(OrderBook)` is 4.4 MiB. The constructor used to write only the
+`sizeof(OrderBook)` is 4.6 MiB. The constructor used to write only the
 free-list and index arrays. The order-id, quantity, price and level arrays
 were first touched *during matching*, so a fresh book took **516 minor page
 faults in its first 1M events** (each one a kernel entry) and ~0 afterwards.
