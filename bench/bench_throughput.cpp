@@ -35,7 +35,7 @@ int main() {
         while (!stop.load(std::memory_order_relaxed)) {
             msg.msg_type = MarketDataMsg::Type::NewOrder;
             msg.order_id = id++;
-            msg.price    = to_price(100.0 + (id % 5) * 0.01);
+            msg.price    = to_price(100.0);   // each sell trades with the buy before it, so the book stays small
             msg.qty      = 100;
             msg.side     = (id % 2 == 0) ? Side::Buy : Side::Sell;
 
@@ -61,6 +61,8 @@ int main() {
     printf("Throughput (in)       : %.2f M msgs/sec\n", msgs_in  / (1e6 * kDurationSec));
     printf("Throughput (out)      : %.2f M msgs/sec\n", msgs_out / (1e6 * kDurationSec));
     printf("Matches generated     : %lu\n", eng.matches_generated());
+    printf("Orders refused        : %lu\n", eng.rejects_generated());
+    if (eng.rejects_generated() != 0) { printf("INVALID RUN: refused orders were counted as throughput\n"); return 1; }
 
     return 0;
 }

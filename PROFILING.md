@@ -21,27 +21,32 @@ without a note. See `docs/linux-tuning.md` for the isolated-core setup.
 
 ## 1. Single-symbol order book latency (`bench/bench_latency.cpp`)
 
+Two-vCPU cloud VM, nothing pinned or isolated, GCC 13.3, 1M samples each, 200
+levels a side, 10,000 live orders. Median of three runs:
+
 ```
-add_order  (passive, no fill)  p50=  64 ns   p99= 19,702 ns
-add_order  (aggressive, fill)  p50= 126 ns   p99= 60,669 ns
-cancel_order (O(1) doubly-linked list)  p50=  30 ns   p99= 56,498 ns
-submit via SPSC                p50=  32 ns   p99=     49 ns   p99.9= 11,398 ns
-
-Throughput: 6.3 M msg/sec  (1M orders, single thread)
+clock read (included in all)   p50  21 ns   p99   22 ns   p99.9     33 ns
+add (passive)                  p50  43 ns   p99   72 ns   p99.9    169 ns
+cancel                         p50  71 ns   p99  108 ns   p99.9    221 ns
+add (one trade)                p50  66 ns   p99  114 ns   p99.9    151 ns
+submit (queue push)            p50  95 ns   p99  115 ns   p99.9    142 ns
+order to fill report           p50 650 ns   p99  819 ns   p99.9  4,489 ns
 ```
 
-**Not the same measurement as README's "Submit latency" (37ns):** that
-number comes from `bench_replay.cpp`'s fuller order-flow-replay path
-(decode + book update + submit, replayed from a 500K-event synthetic
-trace); this 32ns is `bench_latency.cpp`'s isolated SPSC-only push cost in
-section 2 below. Both are real and both reproduce on re-run — they're
-just not the same code path, and citing one as if it were the other (an
-earlier mistake caught while reconciling this repo's numbers) produces a
-false "discrepancy" that isn't actually there.
+"Order to fill report" is the full round trip: queue to the engine thread, match,
+and queue back. The engine is idle before each sample.
 
-The add/cancel p99 of tens of microseconds is far more than a few cache misses
-can cost. In a shared container the likely cause is the OS scheduler. No
-isolated-core run has been recorded to confirm that.
+**Earlier numbers here were wrong and are gone.** They came from a version that
+added 500,000 resting orders to a book that holds 65,536. Most timed adds were
+refused, and none of the timed cancels found an order. The benchmark now checks
+every timed operation and stops if one did not do what it claims.
+
+`scripts/latency_report.sh` runs the same benchmark on ordinary and on isolated
+cores. No isolated-core result has been recorded yet.
+
+README's "Submit latency" (37 ns) is a different case: `bench_replay` pushes
+into a queue that already has work in it. Here the engine is waiting on an empty
+queue, so each push has to take the cache line back from the other core.
 
 cancel_order is O(1) since the doubly-linked intrusive list was introduced
 (see `include/util/function_ref.hpp` and `src/core/order_book.cpp`). The
