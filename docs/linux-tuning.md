@@ -207,19 +207,18 @@ cyclictest --mlockall -t1 -p99 -n -i200 -l10000 -q --cpu=2
 
 ---
 
-## Expected Impact
+## What each setting is for
 
-| Setting                  | p50 impact | p99 impact |
-|--------------------------|-----------|-----------|
-| `isolcpus`               | +0 ns      | −50 µs     |
-| `nohz_full`              | +0 ns      | −1 ms      |
-| No turbo boost           | +20 ns     | −5 µs      |
-| C-states disabled        | +0 ns      | −100 µs    |
-| Huge pages               | −5 ns      | −10 µs     |
-| NUMA locality            | −10 ns     | −20 µs     |
-| DPDK (vs kernel UDP)     | −3 µs      | −15 µs     |
+None of these have been measured with this engine yet, so no numbers are given.
 
-The p50 changes little — the matching engine is already cache-warm and
-computing efficiently. The p99 improvements are dramatic because they
-eliminate the tail events (preemption, timer interrupt, page fault, NUMA
-miss) that dominate latency at the 99th percentile.
+| Setting | Tail event it removes |
+|---------|-----------------------|
+| `isolcpus` | Preemption by other tasks |
+| `nohz_full` | Timer interrupts on the matching core |
+| No turbo boost | Frequency changes mid-run (at the cost of peak speed) |
+| C-states disabled | Wake-up delay after idle |
+| Huge pages | TLB misses |
+| NUMA locality | Remote memory access |
+| DPDK (vs kernel UDP) | Kernel network stack and its interrupts |
+
+The aim is a shorter tail. The median should change little.
