@@ -27,8 +27,9 @@ prefaults itself; `bench_depth` counts 0 faults while matching).
   queues and the engine thread. Laptop under WSL2, pinned but not isolated; see
   [PROFILING.md](PROFILING.md).
 - **Real depth (bug #25):** an order at a price with no level read every level on
-  its side. With 5,000 levels, as AAPL has, that took 1.9 us even next to the
-  best price. Now 63 ns (shared container, `bench_deep_book`). A load test on real NASDAQ timing exposed it.
+  its side, about 5,000 for AAPL. A load test on real NASDAQ timing exposed it: 2 us
+  a message, against 50 ns in the benchmarks. Fixing it took the slowest 1% at 100x
+  speed from 2.1 ms to 14 us.
 - **25 issues found and documented below,** each with how it was caught.
 - **Execution algorithms:** TWAP, VWAP and POV parent-order execution on top
   of the book: passive pegging at the near touch, IOC catch-up when behind
@@ -310,7 +311,7 @@ all now fixed and regression-tested:**
     [tick-to-trade](https://github.com/nisgemML/tick-to-trade) showed the engine
     needing about 2 us a message on the real book, against 50 ns in these
     benchmarks. Add and cancel at a new price near the best went from 1,854 to
-    63 ns (`bench_deep_book`). The search now uses the sort order, and the
+    63 ns (`bench_deep_book`, shared container). The search now uses the sort order, and the
     shifting of levels avoids a slow path in the C library's `memmove`. The test
     compares it with counting levels one by one, for sides of 0 to 5,000 levels.
 
@@ -409,17 +410,17 @@ Levels are sorted, so the search does not need to. It starts at the best price,
 looks at eight levels one by one, then doubles its steps, then halves them. The
 cost grows with the logarithm of the distance from the best price:
 
-| Places from the best | At a level, before | after | At a new price, before | after |
-|---|---|---|---|---|
-| 2 to 7 | 41 ns | 43 ns | 1,854 ns | **63 ns** |
-| 25 to 75 | 82 ns | 66 ns | 1,936 ns | **136 ns** |
-| 250 to 750 | 362 ns | 122 ns | 2,378 ns | **316 ns** |
-| 1,000 to 3,000 | 1,285 ns | 155 ns | 6,495 ns | **1,125 ns** |
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/deep-book-dark.svg"><img alt="Nanoseconds to add and cancel an order at a new price in a book with 5,000 levels, by distance from the best price, before and after the change." src="docs/deep-book-light.svg" width="800"></picture>
 
-Add + cancel with 5,000 levels, `bench_deep_book`, built without `-mavx2` as
-tick-to-trade builds it, in a shared container. With `-mavx2` the old scan took
-582 ns in the first row instead of 1,854. What is left at a new price far from
-the best is moving the levels in between.
+Laptop under WSL2, pinned but not isolated, built without `-mavx2` as
+tick-to-trade builds it. The numbers are in [docs/deep-book.txt](docs/deep-book.txt)
+and `scripts/record_deep_book.sh` makes both. At a price that already has a level,
+far from the best, the cost fell too; near the best it did not change. What is left
+at a new price far from the best is moving the levels in between.
+
+On real NASDAQ messages at 100 times their speed, the slowest 1% in the queue and
+the book went from 2.1 ms to 14 us
+([tick-to-trade](https://github.com/nisgemML/tick-to-trade#how-does-it-behave-when-the-market-is-busy)).
 
 ### Cache-aware order book — struct-of-arrays
 
