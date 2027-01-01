@@ -428,6 +428,61 @@ static void test_invariants_random() {
     printf("  Random test: %lu fills generated over 100K events\n", fills.size());
 }
 
+// Every price around every level of sides of many sizes, compared with counting
+// the worse levels one by one. Then levels are added and removed at random and
+// all five arrays are compared with a plain vector. Sizes go past the point
+// where shifting is done in several blocks.
+void test_level_search_and_shift() {
+    printf("test_level_search_and_shift\n");
+    auto side = std::make_unique<OrderBook::Side>();
+    bool search_ok = true;
+    for (bool bid : {true, false}) {
+        for (uint32_t n : {0u, 1u, 2u, 7u, 8u, 9u, 15u, 16u, 17u, 24u, 25u, 40u, 100u, 1000u, 5000u}) {
+            side->count = n;
+            for (uint32_t i = 0; i < n; ++i) side->prices[i] = bid ? 10 + 2 * Price(i) : 10 + 2 * Price(n - i);
+            for (Price p = 7; p <= 13 + 2 * Price(n); ++p) {
+                uint32_t worse = 0;
+                while (worse < n && (bid ? side->prices[worse] < p : side->prices[worse] > p)) ++worse;
+                const bool there = worse < n && side->prices[worse] == p;
+                search_ok &= side->position(p, bid) == worse;
+                search_ok &= side->find_level(p, bid) == (there ? int32_t(worse) : -1);
+            }
+        }
+    }
+    CHECK(search_ok, "search finds the same place as counting");
+
+    struct Level { Price price; Qty qty; uint32_t orders, head, tail; };
+    std::vector<Level> want;
+    std::mt19937 rng(5);
+    side->count = 0;
+    bool same = true;
+    for (int step = 0; step < 12'000; ++step) {
+        const bool grow = want.size() < 50 || (want.size() < OrderBook::kMaxLevels && rng() % 4 != 0);
+        if (grow) {
+            const uint32_t pos = rng() % (want.size() + 1);
+            const Level l{Price(rng()), Qty(rng()), uint32_t(rng()), uint32_t(rng()), uint32_t(rng())};
+            same &= side->insert_level(pos, l.price);
+            side->qtys[pos] = l.qty; side->order_counts[pos] = l.orders;
+            side->head_idxs[pos] = l.head; side->tail_idxs[pos] = l.tail;
+            want.insert(want.begin() + pos, l);
+        } else {
+            const uint32_t pos = rng() % want.size();
+            side->remove_level(pos);
+            want.erase(want.begin() + pos);
+        }
+        if (step % 50 != 0) continue;
+        same &= side->count == want.size();
+        for (std::size_t i = 0; i < want.size(); ++i)
+            same &= side->prices[i] == want[i].price && side->qtys[i] == want[i].qty &&
+                    side->order_counts[i] == want[i].orders && side->head_idxs[i] == want[i].head &&
+                    side->tail_idxs[i] == want[i].tail;
+    }
+    CHECK(same, "levels move together, with nothing lost");
+    CHECK(want.size() > 2'100, "and the side grew past one block");
+    while (side->count < OrderBook::kMaxLevels) (void)side->insert_level(0, 1);
+    CHECK(!side->insert_level(0, 1) && side->count == OrderBook::kMaxLevels, "a full side refuses a level");
+}
+
 int main() {
     printf("=== Order Book Tests ===\n\n");
     test_simple_match();
@@ -445,6 +500,7 @@ int main() {
     test_invariants_random();
     test_duplicate_order_id_rejected();
     test_deep_book();
+    test_level_search_and_shift();
 
     printf("\nResults: %d passed, %d failed\n", passed, failed);
     return failed > 0 ? 1 : 0;

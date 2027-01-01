@@ -65,6 +65,8 @@ missing prevs assignment at enqueue).
 
 ## 2. AVX2 vs scalar `find_level` (`bench/bench_avx2.cpp`)
 
+The book no longer scans; see README issue 25. Kept as a comparison.
+
 ```
 N_LEVELS=128, N_ITER=5,000,000 (70% hit / 30% miss)
 

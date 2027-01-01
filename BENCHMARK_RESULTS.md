@@ -311,6 +311,12 @@ thirds and is steady again from 3,000. The step falls where 24 bytes per level
 outgrows the 48 KB L1, as predicted. WSL2 gave no hardware counters, so this is
 consistent with L1 misses but does not prove them.
 
+**Later correction:** much of that step is probably not the cache. `prices[]`
+passes 16 KB at the same 2,048 levels, and there the C library's `memmove`
+switched to a slower method for these closely overlapping moves. Moving the same
+data in blocks of 1,024 took 1.1 us instead of 3.5 us (`bench_deep_book`, 1,000
+to 3,000 places from the best).
+
 ---
 
 ## Linux tuning for production
@@ -323,6 +329,8 @@ improvement is claimed here.
 ---
 
 ## AVX2 vectorised price level search
+
+No longer used by the book since README issue 25; kept as a comparison.
 
 `find_level_avx2()` in `src/core/order_book.cpp` replaces the scalar loop with
 AVX2 SIMD: compares 4 × `int64_t` per cycle (`VPCMPEQQ ymm, ymm, ymm`).

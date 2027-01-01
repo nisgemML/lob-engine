@@ -10,21 +10,49 @@ namespace engine {
 
 // ── OrderBook::Side ───────────────────────────────────────────────────────────
 
-int32_t OrderBook::Side::find_level(Price p, bool /*descending*/) const noexcept {
-#if defined(__AVX2__)
-    // AVX2 path: 4× int64_t per cycle (VPCMPEQQ ymm, ymm, ymm)
-    // Scalar fallback handles tail elements when count % 4 != 0.
-    return find_level_avx2(prices.data(), count, p);
-#else
-    // Scalar fallback for non-AVX2 targets
-    for (uint32_t i = count; i-- > 0; )
-        if (prices[i] == p) return static_cast<int32_t>(i);
-    return -1;
-#endif
+// Levels are sorted worst -> best, so the search can stop as soon as it passes p.
+// It starts at the best price, where most activity is, looks at a few levels one
+// by one, then doubles its steps, then halves them: the cost grows with the
+// logarithm of the distance from the best price, whether or not p has a level.
+//
+// This replaced a scan that stopped only on a match. An order at a new price
+// matches nothing, so it read the whole side: 1.9 us with 5,000 levels, even one
+// tick from the best. Real books are that deep; the benchmarks' were not.
+template <bool kBid>
+static uint32_t position_of(const Price* prices, uint32_t count, Price p) noexcept {
+    const auto worse = [p](Price q) { return kBid ? q < p : q > p; };
+    uint32_t hi = count;                        // every level from hi on is not worse than p
+    for (int i = 0; i < 8; ++i) {
+        if (hi == 0 || worse(prices[hi - 1])) return hi;
+        --hi;
+    }
+    uint32_t lo = 0;                            // every level below lo is worse than p
+    for (uint32_t step = 8; step < hi; step *= 2) {
+        if (worse(prices[hi - step])) { lo = hi - step + 1; break; }
+        hi -= step;
+    }
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (worse(prices[mid])) lo = mid + 1;
+        else                    hi = mid;
+    }
+    return lo;
+}
+
+uint32_t OrderBook::Side::position(Price p, bool is_bid) const noexcept {
+    return is_bid ? position_of<true>(prices.data(), count, p)
+                  : position_of<false>(prices.data(), count, p);
+}
+
+int32_t OrderBook::Side::find_level(Price p, bool is_bid) const noexcept {
+    const uint32_t pos = position(p, is_bid);
+    return pos < count && prices[pos] == p ? static_cast<int32_t>(pos) : -1;
 }
 
 
 #if defined(__AVX2__)
+// Not used by the book any more: see position_of() above. Kept so bench_avx2 can
+// compare the three.
 int32_t find_level_avx2(
     const Price* __restrict__ prices,
     uint32_t count,
@@ -49,26 +77,37 @@ int32_t find_level_avx2(
 }
 #endif // __AVX2__
 
-int32_t OrderBook::Side::insert_level(Price p, bool descending) noexcept {
-    if (count >= kMaxLevels) return -1;
+// Shift n elements by one place, in blocks. One memmove of the whole range would
+// do, but for ranges over about 16 KB the C library switches to an instruction
+// that is very slow when source and target overlap this closely. Adding and
+// removing a level 1,000 to 3,000 places from the best took 3.5 us that way and
+// takes 1.1 us in blocks (bench_deep_book).
+inline constexpr uint32_t kShiftBlock = 1024;
 
-    // Levels are sorted worst -> best, so the best price is at count - 1.
-    // Search from the back: a new best price is appended with no memmove.
-    uint32_t pos = count;
-    if (descending) {
-        while (pos > 0 && prices[pos - 1] > p) --pos;
-    } else {
-        while (pos > 0 && prices[pos - 1] < p) --pos;
+template <typename T>
+static void open_gap(T* at, uint32_t n) noexcept {          // at[0..n) -> at[1..n+1), last block first
+    while (n > 0) {
+        const uint32_t k = std::min(n, kShiftBlock);
+        n -= k;
+        std::memmove(at + n + 1, at + n, k * sizeof(T));
     }
+}
 
-    if (pos < count) {
-        const uint32_t n = count - pos;
-        std::memmove(&prices[pos+1],       &prices[pos],       n * sizeof(Price));
-        std::memmove(&qtys[pos+1],         &qtys[pos],         n * sizeof(Qty));
-        std::memmove(&order_counts[pos+1], &order_counts[pos], n * sizeof(uint32_t));
-        std::memmove(&head_idxs[pos+1],    &head_idxs[pos],    n * sizeof(uint32_t));
-        std::memmove(&tail_idxs[pos+1],    &tail_idxs[pos],    n * sizeof(uint32_t));
-    }
+template <typename T>
+static void close_gap(T* at, uint32_t n) noexcept {         // at[1..n+1) -> at[0..n), first block first
+    for (uint32_t i = 0; i < n; i += kShiftBlock)
+        std::memmove(at + i, at + i + 1, std::min(n - i, kShiftBlock) * sizeof(T));
+}
+
+bool OrderBook::Side::insert_level(uint32_t pos, Price p) noexcept {
+    if (count >= kMaxLevels) return false;
+
+    // The best price is at count - 1, so a new best is appended with no memmove.
+    open_gap(&prices[pos],       count - pos);
+    open_gap(&qtys[pos],         count - pos);
+    open_gap(&order_counts[pos], count - pos);
+    open_gap(&head_idxs[pos],    count - pos);
+    open_gap(&tail_idxs[pos],    count - pos);
 
     prices[pos]       = p;
     qtys[pos]         = 0;
@@ -76,19 +115,17 @@ int32_t OrderBook::Side::insert_level(Price p, bool descending) noexcept {
     head_idxs[pos]    = NULL_IDX;
     tail_idxs[pos]    = NULL_IDX;
     ++count;
-    return static_cast<int32_t>(pos);
+    return true;
 }
 
 void OrderBook::Side::remove_level(uint32_t idx) noexcept {
     assert(idx < count);
     const uint32_t n = count - idx - 1;
-    if (n > 0) {
-        std::memmove(&prices[idx],       &prices[idx+1],       n * sizeof(Price));
-        std::memmove(&qtys[idx],         &qtys[idx+1],         n * sizeof(Qty));
-        std::memmove(&order_counts[idx], &order_counts[idx+1], n * sizeof(uint32_t));
-        std::memmove(&head_idxs[idx],    &head_idxs[idx+1],    n * sizeof(uint32_t));
-        std::memmove(&tail_idxs[idx],    &tail_idxs[idx+1],    n * sizeof(uint32_t));
-    }
+    close_gap(&prices[idx],       n);
+    close_gap(&qtys[idx],         n);
+    close_gap(&order_counts[idx], n);
+    close_gap(&head_idxs[idx],    n);
+    close_gap(&tail_idxs[idx],    n);
     --count;
 }
 
@@ -255,18 +292,11 @@ bool OrderBook::add_order(const Order& order) noexcept {
     bool is_bid = o.is_buy();
     Side& side  = is_bid ? bids_ : asks_;
 
-    // A price better than the current best cannot already have a level, so skip
-    // the search, which would otherwise scan the whole side and find nothing.
-    const bool new_best = side.count == 0 ||
-        (is_bid ? o.price > side.prices[side.count - 1]
-                : o.price < side.prices[side.count - 1]);
-    int32_t lvl_idx = new_best ? -1 : side.find_level(o.price, is_bid);
-    bool created_level = false;
-    if (lvl_idx < 0) {
-        lvl_idx = side.insert_level(o.price, is_bid);
-        if (lvl_idx < 0) return reject(RejectReason::BookFull, o);
-        created_level = true;
-    }
+    // One search gives the level, or the place where it has to go.
+    const uint32_t lvl_idx = side.position(o.price, is_bid);
+    const bool created_level = lvl_idx == side.count || side.prices[lvl_idx] != o.price;
+    if (created_level && !side.insert_level(lvl_idx, o.price))
+        return reject(RejectReason::BookFull, o);
 
     uint32_t slot = slots_.alloc();
     if (slot == NULL_IDX) {
@@ -276,7 +306,7 @@ bool OrderBook::add_order(const Order& order) noexcept {
         // and silently eats one of the kMaxLevels slots. Only roll back
         // when we created it: an existing level with other resting
         // orders must never be touched by this failure path.
-        if (created_level) side.remove_level(static_cast<uint32_t>(lvl_idx));
+        if (created_level) side.remove_level(lvl_idx);
         return reject(RejectReason::BookFull, o);
     }
 

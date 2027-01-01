@@ -67,6 +67,9 @@ target_link_libraries(bench_depth PRIVATE engine_core)
 add_executable(bench_best_level bench/bench_best_level.cpp)
 target_link_libraries(bench_best_level PRIVATE engine_core)
 
+add_executable(bench_deep_book bench/bench_deep_book.cpp)
+target_link_libraries(bench_deep_book PRIVATE engine_core)
+
 add_executable(bench_throughput bench/bench_throughput.cpp)
 target_link_libraries(bench_throughput PRIVATE engine_core)
 

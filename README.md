@@ -3,7 +3,7 @@
 [![CI](https://github.com/nisgemML/lob-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/nisgemML/lob-engine/actions/workflows/ci.yml)
 
 A from-scratch C++20 limit-order-book matching engine for Linux x86-64:
-struct-of-arrays price levels, AVX2 level search, intrusive per-level order
+struct-of-arrays price levels, a level search that starts at the best price, intrusive per-level order
 lists, a fixed pool with free-list, and lock-free SPSC ingress. No heap
 allocation, mutexes, syscalls or page faults on the matching path (the book
 prefaults itself; `bench_depth` counts 0 faults while matching).
@@ -26,7 +26,10 @@ prefaults itself; `bench_depth` counts 0 faults while matching).
 - **Order to fill report:** 309 ns p50, 381 ns p99, 757 ns p99.9, through both
   queues and the engine thread. Laptop under WSL2, pinned but not isolated; see
   [PROFILING.md](PROFILING.md).
-- **24 issues found and documented below,** each with how it was caught.
+- **Real depth (bug #25):** an order at a price with no level read every level on
+  its side. With 5,000 levels, as AAPL has, that took 1.9 us even next to the
+  best price. Now 63 ns (shared container, `bench_deep_book`). A load test on real NASDAQ timing exposed it.
+- **25 issues found and documented below,** each with how it was caught.
 - **Execution algorithms:** TWAP, VWAP and POV parent-order execution on top
   of the book: passive pegging at the near touch, IOC catch-up when behind
   schedule, a hard limit price, and arrival-price / interval-VWAP TCA. Every
@@ -300,6 +303,16 @@ all now fixed and regression-tested:**
     were accepted, and none of the 500,000 timed cancels found an order, so its
     published numbers were meaningless. It now checks every timed operation and
     exits with an error if one fails. CI runs it as a test.
+25. **A new price read the whole side.** The level search stopped only on a
+    match, and an order at a price without a level matches nothing. Every
+    benchmark here used 200 levels or fewer for it, where that cost little.
+    AAPL has about 5,000. The load test in
+    [tick-to-trade](https://github.com/nisgemML/tick-to-trade) showed the engine
+    needing about 2 us a message on the real book, against 50 ns in these
+    benchmarks. Add and cancel at a new price near the best went from 1,854 to
+    63 ns (`bench_deep_book`). The search now uses the sort order, and the
+    shifting of levels avoids a slow path in the C library's `memmove`. The test
+    compares it with counting levels one by one, for sides of 0 to 5,000 levels.
 
 ---
 
@@ -327,7 +340,7 @@ the table will be replaced by an isolated run when one is recorded.
 This is the cost of a push while the engine is busy. `PROFILING.md` §1 has add,
 cancel, trade and order-to-fill latencies from `bench_latency`.
 
-### AVX2 vs scalar `find_level` — N=128 price levels, 5M iterations
+### AVX2 vs scalar scan (no longer used, see bug #25) — N=128 price levels, 5M iterations
 
 | Method | p50 | p90 | p99 | Speedup |
 |--------|-----|-----|-----|---------|
@@ -368,7 +381,7 @@ Feed (UDP/sim)
 ┌─────────────────────┐
 │   MatchingEngine     │  ← pinned thread, SCHED_FIFO, busy-poll
 │  ┌───────────────┐  │
-│  │  OrderBook[N] │  │  ← SoA layout, AVX2 level search, pool-allocated slots
+│  │  OrderBook[N] │  │  ← SoA layout, sorted levels, pool-allocated slots
 │  └───────────────┘  │
 └──────────┬──────────┘
            │  SPSC queue
@@ -386,27 +399,27 @@ is fully written at construction (bug #17).
 
 ## Key Design Decisions
 
-### AVX2 SIMD level search
+### Level search: faster code against fewer steps
 
-`find_level()` scans the `prices[]` array for a matching price. The scalar
-version processes one `int64_t` per iteration; the AVX2 version uses
-`VPCMPEQQ` to compare 4× `int64_t` per instruction:
+The search used to scan `prices[]` with AVX2, four prices per instruction. That
+made each step cheaper: 42 ns against 67 ns for a scalar scan at 128 levels
+(`bench_avx2`). But it still read the whole side when the price had no level.
 
-```cpp
-// AVX2: 4 × int64 compared per instruction
-__m256i target = _mm256_set1_epi64x(price);
-for (uint32_t i = count; i >= 4; i -= 4) {      // the best price is last
-    __m256i chunk  = _mm256_loadu_si256((__m256i*)(prices + i - 4));
-    __m256i cmp    = _mm256_cmpeq_epi64(chunk, target);
-    int     mask   = _mm256_movemask_epi8(cmp);
-    if (mask) return i - 1 - __builtin_clz(mask) / 8;
-}
-// the last 0-3 levels are checked one at a time
-```
+Levels are sorted, so the search does not need to. It starts at the best price,
+looks at eight levels one by one, then doubles its steps, then halves them. The
+cost grows with the logarithm of the distance from the best price:
 
-Measured speedup: **1.6× at p50** (42 ns vs 67 ns, N=128 levels).
-The loop runs 32 iterations instead of 128. Branch-miss counts were not
-measured, so no misprediction claim is made.
+| Places from the best | At a level, before | after | At a new price, before | after |
+|---|---|---|---|---|
+| 2 to 7 | 41 ns | 43 ns | 1,854 ns | **63 ns** |
+| 25 to 75 | 82 ns | 66 ns | 1,936 ns | **136 ns** |
+| 250 to 750 | 362 ns | 122 ns | 2,378 ns | **316 ns** |
+| 1,000 to 3,000 | 1,285 ns | 155 ns | 6,495 ns | **1,125 ns** |
+
+Add + cancel with 5,000 levels, `bench_deep_book`, built without `-mavx2` as
+tick-to-trade builds it, in a shared container. With `-mavx2` the old scan took
+582 ns in the first row instead of 1,854. What is left at a new price far from
+the best is moving the levels in between.
 
 ### Cache-aware order book — struct-of-arrays
 
@@ -563,7 +576,7 @@ lob-engine/
 │   │   ├── types.hpp                # Price, Qty, Order, ExecutionReport
 │   │   ├── spsc_queue.hpp           # Lock-free SPSC (release/acquire, no fence)
 │   │   ├── mpmc_queue.hpp           # Bounded MPMC (Vyukov per-slot sequence)
-│   │   ├── order_book.hpp           # SoA LOB + AVX2 find_level
+│   │   ├── order_book.hpp           # SoA LOB, level search
 │   │   ├── matching_engine.hpp      # Orchestrator + thread management +
 │   │   │                            # checked CPU pin / SCHED_FIFO status
 │   │   ├── multi_symbol_engine.hpp  # Symbol-hashed sharding across N
@@ -598,6 +611,7 @@ lob-engine/
 │   ├── bench_replay.cpp        # Order flow replay — p50/p99 histogram,
 │   │                            # now multi-symbol, bursty, with Modify
 │   │                            # traffic, and a corrected naive baseline
+│   ├── bench_deep_book.cpp    # add + cancel with 5,000 price levels
 │   ├── bench_avx2.cpp          # AVX2 vs scalar find_level comparison
 │   ├── bench_latency.cpp       # p50-p99.99 for add, cancel, trade and round trip
 │   ├── bench_throughput.cpp    # Sustained msgs/sec

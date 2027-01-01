@@ -165,14 +165,15 @@ a `level_idx` (array index) in each order slot to make cancel O(1). But
 stored indices.
 
 The fix stores the order's **price** instead. Cancelling an order requires
-a `find_level(price)` call — O(depth) — but depth is typically small (< 20
-levels with active resting orders) and the scan is cache-friendly. This is the
-right trade-off: O(1) cancel via stale index is only O(1) if the index stays
+a `find_level(price)` call. That was a scan, on the assumption that books are
+about 20 levels deep. Real ones are not: AAPL has about 5,000. It is now a
+search of the sorted prices, O(log depth) (README issue 25). This is the right
+trade-off: O(1) cancel via stale index is only O(1) if the index stays
 valid, which it doesn't after any level removal.
 
 An alternative would be to lazily update stored indices after every `memmove`.
 But updating all live orders' stored indices after a level removal requires
-scanning all slots — worse than the linear scan approach.
+scanning all slots — worse than searching for the price.
 
 ### The O(n) tail-walk problem
 

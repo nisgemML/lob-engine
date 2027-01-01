@@ -75,8 +75,12 @@ public:
         std::array<uint32_t,  kMaxLevels> tail_idxs;
         uint32_t count = 0;
 
-        [[nodiscard]] int32_t find_level(Price p, bool descending) const noexcept;
-        int32_t insert_level(Price p, bool descending) noexcept;
+        // Where p is, or where it has to be inserted: the number of worse levels.
+        [[nodiscard]] uint32_t position(Price p, bool is_bid) const noexcept;
+        // The level at price p, or -1.
+        [[nodiscard]] int32_t find_level(Price p, bool is_bid) const noexcept;
+        // False if the side is full. pos must come from position(p).
+        bool insert_level(uint32_t pos, Price p) noexcept;
         void remove_level(uint32_t idx) noexcept;
     };
 
