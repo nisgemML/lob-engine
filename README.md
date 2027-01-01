@@ -415,7 +415,7 @@ cost grows with the logarithm of the distance from the best price:
 Laptop under WSL2, pinned but not isolated, built without `-mavx2` as
 tick-to-trade builds it. The numbers are in [docs/deep-book.txt](docs/deep-book.txt)
 and `scripts/record_deep_book.sh` makes both. At a price that already has a level,
-far from the best, the cost fell too; near the best it did not change. What is left
+far from the best, the cost fell too; near the best it rose from 36 to 42 ns. What is left
 at a new price far from the best is moving the levels in between.
 
 On real NASDAQ messages at 100 times their speed, the slowest 1% in the queue and
