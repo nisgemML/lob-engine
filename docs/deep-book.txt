@@ -1,0 +1,24 @@
+Add + cancel in a deep book (bench/bench_deep_book.cpp), 2027-01-01
+Intel(R) Core(TM) Ultra 7 155H
+g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0, -std=c++20 -O3 -DNDEBUG, Linux 6.18.33.2-microsoft-standard-WSL2
+WSL2: pinned to CPU 2, not isolated
+
+== before
+5000 levels, ns per add + cancel, median of 7 runs
+places from the best       at a level at a new price
+       2 to 7                      36           1291
+      25 to 75                     74           1385
+     100 to 300                   150           1518
+     250 to 750                   297           1803
+     500 to 1500                  547           2275
+    1000 to 3000                 1044           3336
+
+== after
+5000 levels, ns per add + cancel, median of 7 runs
+places from the best       at a level at a new price
+       2 to 7                      42             63
+      25 to 75                     66            105
+     100 to 300                    85            178
+     250 to 750                   117            284
+     500 to 1500                  133            474
+    1000 to 3000                  146           1140
